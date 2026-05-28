@@ -1,0 +1,23 @@
+name: config_default_fix
+description: 修复配置默认值问题（如 timeout 返回值缺失）
+triggers:
+  - config default
+  - missing timeout
+  - default value
+  - NoneType
+tech_stack:
+  - python
+tools:
+  - read_file
+  - edit_file
+  - bash
+workflow:
+  - locate_config_loading
+  - find_direct_dict_access
+  - add_default_value
+  - rerun_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 2
+  allow_commands:
+    - pytest

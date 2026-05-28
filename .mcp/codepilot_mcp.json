@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "codepilot-memory": {
+      "command": "python",
+      "args": ["-m", "codepilot.mcp.builtin_server"],
+      "enabled": true
+    }
+  }
+}

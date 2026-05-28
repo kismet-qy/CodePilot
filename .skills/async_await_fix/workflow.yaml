@@ -1,0 +1,24 @@
+name: async_await_fix
+description: 修复 Python async 函数中缺失的 await 关键字
+triggers:
+  - coroutine was never awaited
+  - missing await
+  - async function
+tech_stack:
+  - python
+  - asyncio
+tools:
+  - read_file
+  - edit_file
+  - grep
+  - bash
+workflow:
+  - locate_async_functions
+  - find_missing_await
+  - add_await_keyword
+  - rerun_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 2
+  allow_commands:
+    - pytest

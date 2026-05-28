@@ -1,0 +1,25 @@
+name: python_pytest_debug
+description: 修复 Python pytest 失败任务
+triggers:
+  - pytest failed
+  - assertion error
+  - test failed
+tech_stack:
+  - python
+tools:
+  - read_file
+  - grep
+  - edit_file
+  - bash
+workflow:
+  - run_target_tests
+  - summarize_failure
+  - locate_related_file
+  - patch_code
+  - rerun_tests
+constraints:
+  max_test_runs: 3
+  max_edit_files: 3
+  allow_commands:
+    - pytest
+    - python -m pytest

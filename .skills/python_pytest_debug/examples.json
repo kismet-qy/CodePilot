@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix calculator divide by zero",
+    "test": "pytest",
+    "fix_type": "divide_zero_handler",
+    "success": true
+  }
+]

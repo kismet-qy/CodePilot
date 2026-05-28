@@ -1,0 +1,31 @@
+name: json_parser_fix
+description: 修复 JSON 解析中的 KeyError 和缺字段问题
+triggers:
+  - KeyError
+  - JSON parse error
+  - missing field
+tech_stack:
+  - python
+  - json
+tools:
+  - read_file
+  - edit_file
+  - grep
+  - replace_function
+  - replace_lines
+  - apply_patch
+workflow:
+  - read_target_file
+  - identify_parse_user_function
+  - prefer_replace_function_for_parse_user
+  - if_replace_function_unavailable_use_apply_patch
+  - old_string_edit_is_fallback_only
+  - run_tests
+  - if_tests_fail_inspect_pytest_output_and_retry
+constraints:
+  max_test_runs: 2
+  max_edit_files: 2
+  allow_commands:
+    - pytest
+code_action_required: true
+preferred_edit_method: replace_function

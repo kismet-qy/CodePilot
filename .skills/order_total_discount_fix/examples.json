@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix calculate_total ignoring discount",
+    "test": "pytest",
+    "fix_type": "apply_discount_to_total",
+    "success": true
+  }
+]

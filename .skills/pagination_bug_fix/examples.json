@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix pagination offset for page=1",
+    "test": "pytest",
+    "fix_type": "offset_calculation",
+    "success": true
+  }
+]

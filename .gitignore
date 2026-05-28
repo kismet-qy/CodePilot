@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.codepilot/
+runs/
+*.egg-info/
+dist/
+.env
+third_party/
+references/

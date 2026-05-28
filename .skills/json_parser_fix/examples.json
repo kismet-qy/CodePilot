@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix parse_user missing name field",
+    "test": "pytest",
+    "fix_type": "default_name_unknown",
+    "success": true
+  }
+]

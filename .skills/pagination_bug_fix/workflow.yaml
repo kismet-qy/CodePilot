@@ -1,0 +1,24 @@
+name: pagination_bug_fix
+description: 修复分页 offset 计算错误
+triggers:
+  - pagination offset
+  - page calculation
+  - wrong page
+  - off-by-one
+tech_stack:
+  - python
+tools:
+  - read_file
+  - edit_file
+  - grep
+  - bash
+workflow:
+  - locate_pagination_function
+  - check_offset_formula
+  - fix_page_multiply_to_offset
+  - rerun_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 2
+  allow_commands:
+    - pytest

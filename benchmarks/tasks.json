@@ -1,0 +1,167 @@
+[
+  {
+    "id": "buggy_calculator_divide",
+    "repo": "./examples/buggy_calculator",
+    "task": "Fix calculator.py divide function: replace return a * b with return a / b, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["calculator.py"],
+    "allowed_files": ["calculator.py"]
+  },
+  {
+    "id": "buggy_string_utils_palindrome",
+    "repo": "./examples/buggy_string_utils",
+    "task": "Fix is_palindrome in string_utils.py: make it case-insensitive, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["string_utils.py"],
+    "allowed_files": ["string_utils.py"]
+  },
+  {
+    "id": "buggy_pagination_offset",
+    "repo": "./examples/buggy_pagination",
+    "task": "Fix paginate function in pagination.py: correct the offset calculation for page=1, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["pagination.py"],
+    "allowed_files": ["pagination.py"]
+  },
+  {
+    "id": "buggy_async_await",
+    "repo": "./examples/buggy_async",
+    "task": "Fix fetch_user_name in async_service.py: add missing await keyword, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["async_service.py"],
+    "allowed_files": ["async_service.py"]
+  },
+  {
+    "id": "buggy_config_timeout",
+    "repo": "./examples/buggy_config",
+    "task": "Fix get_timeout in config_loader.py: return default 30 when key is missing, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["config_loader.py"],
+    "allowed_files": ["config_loader.py"]
+  },
+  {
+    "id": "buggy_json_parser_default_name",
+    "repo": "./examples/buggy_json_parser",
+    "task": "Fix parse_user in json_parser.py: use .get('name', 'unknown') instead of direct key access, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["json_parser.py"],
+    "allowed_files": ["json_parser.py"]
+  },
+  {
+    "id": "buggy_order_total_discount",
+    "repo": "./examples/buggy_order_total",
+    "task": "Fix calculate_total in order_total.py: apply discount field to line totals, ensure pytest passes",
+    "test": "pytest",
+    "level": 1,
+    "category": "bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["order_total.py"],
+    "allowed_files": ["order_total.py"]
+  },
+  {
+    "id": "buggy_auth_multifile",
+    "repo": "./examples/buggy_auth_multifile",
+    "task": "Fix auth_service.py to use token_utils.get_token_expiry() for consistent expiry calculation, ensure pytest passes",
+    "test": "pytest",
+    "level": 2,
+    "category": "multi_file_bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["auth_service.py"],
+    "allowed_files": ["auth_service.py", "token_utils.py"]
+  },
+  {
+    "id": "buggy_cart_service",
+    "repo": "./examples/buggy_cart_service",
+    "task": "Fix cart.py to call pricing.apply_discount on each line item, ensure pytest passes",
+    "test": "pytest",
+    "level": 2,
+    "category": "multi_file_bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["cart.py"],
+    "allowed_files": ["cart.py", "pricing.py"]
+  },
+  {
+    "id": "buggy_import_error",
+    "repo": "./examples/buggy_import_error",
+    "task": "Fix import in app.py: change 'from helpers import' to 'from utils.helpers import', ensure pytest passes",
+    "test": "pytest",
+    "level": 2,
+    "category": "multi_file_bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["app.py"],
+    "allowed_files": ["app.py"]
+  },
+  {
+    "id": "buggy_user_validation",
+    "repo": "./examples/buggy_user_validation",
+    "task": "Fix user_model.py to use validators.validate_email for email validation, ensure pytest passes",
+    "test": "pytest",
+    "level": 2,
+    "category": "multi_file_bugfix",
+    "expected_success": true,
+    "expected_changed_files": ["user_model.py"],
+    "allowed_files": ["user_model.py", "validators.py"]
+  },
+  {
+    "id": "feature_add_verbose_flag",
+    "repo": "./examples/feature_add_verbose_flag",
+    "task": "Add --verbose argument to cli_app.py that prints additional debug info (timestamp, args), ensure pytest passes",
+    "test": "pytest",
+    "level": 3,
+    "category": "feature_addition",
+    "expected_success": true,
+    "expected_changed_files": ["cli_app.py"],
+    "allowed_files": ["cli_app.py"]
+  },
+  {
+    "id": "feature_add_retry_config",
+    "repo": "./examples/feature_add_retry_config",
+    "task": "Implement configurable max_retries in retry_config.py with default 3 and user override support, ensure pytest passes",
+    "test": "pytest",
+    "level": 3,
+    "category": "feature_addition",
+    "expected_success": true,
+    "expected_changed_files": ["retry_config.py"],
+    "allowed_files": ["retry_config.py"]
+  },
+  {
+    "id": "test_add_calculator_edge_cases",
+    "repo": "./examples/test_add_calculator_edge_cases",
+    "task": "Add divide-by-zero protection in calculator.py and ensure all extra tests pass",
+    "test": "pytest",
+    "level": 4,
+    "category": "test_completion",
+    "expected_success": true,
+    "expected_changed_files": ["calculator.py"],
+    "allowed_files": ["calculator.py", "test_calculator_extra.py"]
+  },
+  {
+    "id": "test_add_json_parser_missing_fields",
+    "repo": "./examples/test_add_json_parser_missing_fields",
+    "task": "Complete json_parser.py tests by fixing parse_user to handle missing fields gracefully, ensure all extra tests pass",
+    "test": "pytest",
+    "level": 4,
+    "category": "test_completion",
+    "expected_success": true,
+    "expected_changed_files": ["json_parser.py"],
+    "allowed_files": ["json_parser.py", "test_json_parser_extra.py"]
+  }
+]

@@ -1,0 +1,24 @@
+name: order_total_discount_fix
+description: 修复订单总价计算忽略折扣字段的问题
+triggers:
+  - discount not applied
+  - order total wrong
+  - missing discount
+  - calculate total
+tech_stack:
+  - python
+tools:
+  - read_file
+  - edit_file
+  - grep
+  - bash
+workflow:
+  - locate_order_total_calculation
+  - find_line_total_summation
+  - add_discount_multiplier
+  - rerun_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 2
+  allow_commands:
+    - pytest

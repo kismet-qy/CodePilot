@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix missing await in async function",
+    "test": "pytest",
+    "fix_type": "add_await_keyword",
+    "success": true
+  }
+]

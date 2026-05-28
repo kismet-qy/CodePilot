@@ -1,0 +1,288 @@
+"""
+FailureAnalyzer v0.2.1 — categorizes task failures from trace and report data.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+
+def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
+    """Analyze a failed task run directory to categorize the failure. Returns structured analysis."""
+    analysis = {
+        "failure_category": "unknown",
+        "failure_reason": "",
+        "evidence": [],
+        "edit_attempted_but_no_diff": False,
+        "robust_edit_method_used": False,
+        "edit_methods_seen": [],
+    }
+
+    trace_file = run_dir / "trace.jsonl"
+    diff_file = run_dir / "diff.patch"
+    test_report = run_dir / "test_report.md"
+
+    # Check trace for edit activity
+    edit_attempts = 0
+    patch_attempts = 0
+    edit_failures = 0
+    llm_errors = 0
+
+    if trace_file.exists():
+        try:
+            for line in trace_file.read_text(encoding="utf-8").strip().split("\n"):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                et = event.get("event_type", "")
+                tool = event.get("tool_name", "")
+                success = event.get("success", True)
+
+                if tool in ("edit_file",):
+                    edit_attempts += 1
+                    if not success:
+                        edit_failures += 1
+
+                if tool in ("apply_patch",) and et in ("react_action", "tool_call"):
+                    patch_attempts += 1
+
+                if et in ("edit_failed",):
+                    edit_failures += 1
+                    msg = event.get("message", "")[:200]
+                    if msg:
+                        analysis["evidence"].append(f"edit_failed: {msg}")
+
+                if et in ("robust_edit_method_used",):
+                    analysis["robust_edit_method_used"] = True
+                    method = event.get("edit_method", "")
+                    if method not in analysis["edit_methods_seen"]:
+                        analysis["edit_methods_seen"].append(method)
+
+                if et in ("edit_grounding_read",):
+                    analysis["edit_grounding_reads"] = analysis.get("edit_grounding_reads", 0) + 1
+
+                if et in ("edit_rewind_started",):
+                    analysis["edit_rewind_count"] = analysis.get("edit_rewind_count", 0) + 1
+
+                if et in ("edit_retry_attempted",):
+                    analysis["edit_retry_attempts"] = analysis.get("edit_retry_attempts", 0) + 1
+
+                if et in ("edit_retry_succeeded",):
+                    analysis["edit_retry_successes"] = analysis.get("edit_retry_successes", 0) + 1
+
+                if et in ("edit_retry_failed",):
+                    analysis["retry_failures"] = analysis.get("retry_failures", 0) + 1
+                    if analysis["retry_failures"] <= 3:
+                        analysis["evidence"].append(
+                            f"edit_retry_failed: {event.get('failure','')[:150] or event.get('error','')[:150]}")
+                    method = event.get("edit_method", "")
+                    if method not in analysis["edit_methods_seen"]:
+                        analysis["edit_methods_seen"].append(method)
+
+                if et in ("llm_error", "llm_parse_error"):
+                    llm_errors += 1
+                    if llm_errors <= 3:
+                        analysis["evidence"].append(f"llm_error: {event.get('error', '')[:150]}")
+
+                if et in ("patch_apply_failed",):
+                    analysis["evidence"].append(f"patch_failed: {event.get('message', '')[:150]}")
+
+                if et in ("patch_intent_generated",):
+                    analysis["patch_intents_generated"] = analysis.get("patch_intents_generated", 0) + 1
+
+                if et in ("patch_intent_applied",):
+                    analysis["patch_intents_applied"] = analysis.get("patch_intents_applied", 0) + 1
+                    op = event.get("operation", "")
+                    if op not in analysis.setdefault("operations_used", []):
+                        analysis["operations_used"].append(op)
+
+                if et in ("patch_intent_failed",):
+                    analysis["patch_intents_failed"] = analysis.get("patch_intents_failed", 0) + 1
+                    analysis["evidence"].append(
+                        f"patch_intent_failed: {event.get('operation','')} - {event.get('error','')[:150]}")
+        except Exception:
+            pass
+
+    # Check diff
+    diff_empty = True
+    if diff_file.exists():
+        diff_content = diff_file.read_text(encoding="utf-8")
+        if diff_content.strip() and diff_content.strip() != "# No changes detected":
+            diff_empty = False
+
+    # Check test report for function contract errors
+    if test_report.exists():
+        content = test_report.read_text(encoding="utf-8")
+        # Detect signature/semantic changes from test failures
+        if "AttributeError" in content and "'str' object has no attribute" in content:
+            analysis["function_signature_changed"] = True
+            analysis["evidence"].append(
+                "function_signature_changed: input type mismatch — function likely receives wrong argument type")
+        if "cannot import name" in content:
+            analysis["function_signature_missing"] = True
+            for line in content.split("\n"):
+                if "cannot import name" in line:
+                    analysis["evidence"].append(f"import_error: {line.strip()[:200]}")
+                    break
+
+    # Check trace for function contract validation failures
+    if trace_file.exists():
+        try:
+            for line in trace_file.read_text(encoding="utf-8").strip().split("\n"):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                    error = event.get("error", "") or event.get("message", "")
+                    if "function_signature_changed" in error:
+                        analysis["function_signature_changed"] = True
+                        analysis["evidence"].append(f"signature_changed: {error[:150]}")
+                    if "critical_call_removed" in error:
+                        analysis["critical_call_removed"] = True
+                        analysis["evidence"].append(f"critical_call_removed: {error[:150]}")
+                    if "return_keys_removed" in error:
+                        analysis["return_keys_removed"] = True
+                        analysis["evidence"].append(f"return_keys_removed: {error[:150]}")
+                except json.JSONDecodeError:
+                    pass
+        except Exception:
+            pass
+
+    # Check trace for replace_function validation failures
+    if trace_file.exists():
+        try:
+            for line in trace_file.read_text(encoding="utf-8").strip().split("\n"):
+                if not line.strip():
+                    continue
+                try:
+                    event = json.loads(line)
+                    error = event.get("error", "") or event.get("message", "")
+                    if "function_signature_missing" in error or "function_name_mismatch" in error or "function_type_mismatch" in error:
+                        analysis["replace_function_validation_failures"] = analysis.get("replace_function_validation_failures", 0) + 1
+                        analysis["function_signature_missing"] = True
+                except json.JSONDecodeError:
+                    pass
+        except Exception:
+            pass
+
+    # Check test report for failure details
+    test_failure_detail = ""
+    if test_report.exists():
+        content = test_report.read_text(encoding="utf-8")
+        for line in content.split("\n"):
+            if "FAILED" in line and len(line.strip()) > 20:
+                test_failure_detail = line.strip()[:200]
+                break
+
+    # Categorize
+    if (edit_attempts > 0 or patch_attempts > 0) and diff_empty:
+        analysis["failure_category"] = "edit_attempted_but_no_diff"
+        analysis["edit_attempted_but_no_diff"] = True
+        grounding_reads = analysis.get("edit_grounding_reads", 0)
+        rewind_count = analysis.get("edit_rewind_count", 0)
+        retry_attempts = analysis.get("edit_retry_attempts", 0)
+        analysis["failure_reason"] = (
+            f"edit_file was called ({edit_attempts} edits, {patch_attempts} patches) "
+            f"but no diff was produced. Likely old_string mismatch. "
+            f"Edit grounding/retry was attempted ({grounding_reads} grounding reads, "
+            f"{rewind_count} rewinds, {retry_attempts} retries)."
+        )
+        if edit_failures > 0:
+            analysis["failure_reason"] += f" ({edit_failures} edit failures)"
+        if grounding_reads > 0:
+            analysis["evidence"].append(
+                f"source was re-read before edit ({grounding_reads} times), "
+                f"but LLM still failed to generate matching old_string.")
+        if not analysis.get("patch_intents_generated", 0):
+            analysis["evidence"].append(
+                "LLM used old_string edit instead of patch intent. "
+                "Prefer replace_function for Python files.")
+    elif analysis.get("function_signature_changed"):
+        analysis["failure_category"] = "function_signature_changed"
+        analysis["failure_reason"] = (
+            "replace_function changed the function's input contract: tests pass original "
+            "argument types, but new function expects different input."
+        )
+    elif analysis.get("critical_call_removed"):
+        analysis["failure_category"] = "critical_call_removed"
+        analysis["failure_reason"] = (
+            "replace_function removed a critical call (e.g., json.loads, config.get). "
+            "The replacement must preserve the original input parsing logic."
+        )
+    elif analysis.get("return_keys_removed"):
+        analysis["failure_category"] = "return_keys_removed"
+        analysis["failure_reason"] = (
+            "replace_function removed return dict keys that existed in the original. "
+            "Tests may depend on these keys."
+        )
+    elif edit_attempts > 0 and not diff_empty and task_result and not task_result.test_passed:
+        analysis["failure_category"] = "edit_applied_but_tests_failed"
+        analysis["failure_reason"] = (
+            f"Code was changed ({edit_attempts} edits) but tests still fail. "
+            f"Fix may be incorrect or incomplete."
+        )
+        if test_failure_detail:
+            analysis["failure_reason"] += f" Test detail: {test_failure_detail}"
+    elif llm_errors > 0:
+        analysis["failure_category"] = "llm_api_error"
+        analysis["failure_reason"] = f"LLM API errors detected ({llm_errors}). Check API connectivity."
+    elif edit_attempts == 0 and patch_attempts == 0:
+        # Check for skill action contract violation via trace events
+        skill_required = any("skill_code_action_required" in e.get("event_type","")
+                           for e in analysis.get("_all_events", []))
+        code_action_missing = any("skill_code_action_missing" in e.get("event_type","")
+                                  for e in analysis.get("_all_events", []))
+        editor_failed = any("editor_agent_failed" in e.get("event_type","")
+                           for e in analysis.get("_all_events", []))
+        if editor_failed:
+            analysis["failure_category"] = "editor_agent_failed"
+            analysis["failure_reason"] = "EditorAgent was invoked but failed to produce a valid PatchIntent."
+        elif skill_required and code_action_missing:
+            analysis["failure_category"] = "skill_action_missing"
+            analysis["failure_reason"] = (
+                "Skill was matched and code_action_required=True, but no code-changing "
+                "action was taken. LLM only explored without modifying code."
+            )
+        else:
+            analysis["failure_category"] = "no_edit_attempted"
+            analysis["failure_reason"] = "No edit_file or apply_patch calls were made. LLM did not attempt code changes."
+    elif analysis.get("patch_intents_failed", 0) > 0 and analysis.get("patch_intents_applied", 0) == 0:
+        analysis["failure_category"] = "patch_intent_invalid"
+        analysis["failure_reason"] = "PatchIntent was generated but failed to apply. Check operation and arguments."
+    elif edit_attempts > 0 and analysis.get("patch_intents_generated", 0) == 0 and diff_empty:
+        # Used old_string but no patch intent was generated
+        analysis["failure_category"] = "old_string_fallback_failed"
+        analysis["failure_reason"] = (
+            "old_string fallback failed. Prefer replace_function or apply_patch."
+        )
+    elif analysis.get("replace_function_validation_failures", 0) > 0:
+        analysis["failure_category"] = "replace_function_validation_failed"
+        analysis["failure_reason"] = (
+            "replace_function failed validation: function signature was not preserved. "
+            "File was rolled back to original."
+        )
+    elif analysis.get("function_signature_missing", False):
+        analysis["failure_category"] = "function_signature_missing"
+        analysis["failure_reason"] = (
+            "replace_function removed or failed to preserve the target function signature. "
+            "Check that new_code contains the complete function definition starting with 'def' or 'async def'."
+        )
+    elif analysis.get("edit_policy_selected_count", 0) > 0 and not analysis.get("robust_edit_method_used", False):
+        analysis["failure_category"] = "edit_policy_violation"
+        analysis["failure_reason"] = "Edit policy was selected but the actual edit method does not match."
+    else:
+        analysis["failure_category"] = "unknown"
+        analysis["failure_reason"] = "Failure reason could not be determined from trace."
+
+    analysis["edit_attempts"] = edit_attempts
+    analysis["patch_attempts"] = patch_attempts
+    analysis["edit_failures"] = edit_failures
+    analysis["diff_empty"] = diff_empty
+
+    return analysis

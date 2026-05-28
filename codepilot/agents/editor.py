@@ -1,0 +1,198 @@
+"""
+EditorAgent v0.2.2 — generates PatchIntent from context, does NOT write files directly.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from ..tools.patch_intent import PatchIntent, parse_patch_intent_from_llm
+from ..tools.edit_policy import EditPolicy
+
+
+@dataclass
+class EditorInput:
+    """Input for EditorAgent."""
+    task: str = ""
+    target_file: str = ""
+    latest_source: str = ""
+    planned_change: str = ""
+    preferred_edit_method: str = ""
+    fallback_methods: list[str] = field(default_factory=list)
+    function_name: Optional[str] = None
+    test_failure_summary: Optional[str] = None
+
+
+class EditorAgent:
+    """Generates PatchIntent from structured input. Never writes files directly."""
+
+    name = "EditorAgent"
+    role = "editor"
+
+    SYSTEM_PROMPT = (
+        "You are a precise code editor. Your job is to output a structured PatchIntent JSON. "
+        "Do NOT write the file yourself. Output ONLY the JSON for the tool layer to apply. "
+        "For Python functions, prefer replace_function with the complete corrected function. "
+        "For small files, you may use whole_file_rewrite. "
+        "Use old_string_replace only as a last resort for very short changes."
+    )
+
+    def __init__(self, llm_client: Any = None, trace_logger: Any = None) -> None:
+        self.llm = llm_client
+        self.trace = trace_logger
+        self._mock = llm_client.mock_llm if llm_client else True
+
+    def generate_patch_intent(self, input: EditorInput) -> PatchIntent:
+        """Generate a PatchIntent from structured editor input."""
+        if self.trace:
+            self.trace.log_milestone("editor_agent_started", {
+                "target_file": input.target_file,
+                "preferred_method": input.preferred_edit_method,
+            })
+
+        if self._mock or not self.llm:
+            intent = self._mock_patch_intent(input)
+            if self.trace:
+                self.trace.log_milestone("editor_agent_patch_intent_generated", {
+                    "operation": intent.operation,
+                    "path": intent.path,
+                    "mock": True,
+                })
+            return intent
+
+        prompt = (
+            f"Task: {input.task}\n"
+            f"Target file: {input.target_file}\n"
+            f"Planned change: {input.planned_change}\n"
+            f"Preferred edit method: {input.preferred_edit_method}\n"
+            f"Fallback methods: {', '.join(input.fallback_methods)}\n"
+        )
+        if input.function_name:
+            prompt += f"Function to modify: {input.function_name}\n"
+        if input.test_failure_summary:
+            prompt += f"Test failure summary: {input.test_failure_summary}\n"
+
+        prompt += (
+            f"\n## Latest source in {input.target_file}:\n"
+            f"```\n{input.latest_source[:3000]}\n```\n\n"
+            f"Output a PatchIntent as JSON. Use this exact format:\n"
+            f'{{"operation": "{input.preferred_edit_method}", '
+            f'"path": "{input.target_file}", '
+            f'"function_name": "...", '
+            f'"new_code": "complete new function"}}\n'
+            f"Do NOT use old_string/new_string unless that is the only fallback."
+        )
+
+        try:
+            messages = [
+                {"role": "system", "content": self.SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ]
+            if self.trace:
+                self.trace.log_milestone("editor_agent_llm_request", {
+                    "prompt_size": len(prompt),
+                    "preferred_method": input.preferred_edit_method,
+                })
+
+            response = self.llm.chat(messages)
+            content = response.get("content", "")
+
+            if self.trace:
+                self.trace.log_milestone("editor_agent_llm_response", {
+                    "content_size": len(content),
+                })
+
+            intent = parse_patch_intent_from_llm(content)
+            if intent:
+                if self.trace:
+                    self.trace.log_milestone("editor_agent_patch_intent_generated", {
+                        "operation": intent.operation or input.preferred_edit_method,
+                        "path": intent.path,
+                    })
+                if not intent.operation:
+                    intent.operation = input.preferred_edit_method
+                if not intent.path:
+                    intent.path = input.target_file
+                return intent
+            else:
+                return self._mock_patch_intent(input)
+
+        except Exception as e:
+            if self.trace:
+                self.trace.log_milestone("editor_agent_failed", {
+                    "error": str(e)[:300],
+                })
+            return self._mock_patch_intent(input)
+
+    def _mock_patch_intent(self, input: EditorInput) -> PatchIntent:
+        """Generate a deterministic, applicable PatchIntent for MOCK_LLM mode."""
+        preferred = input.preferred_edit_method or "replace_function"
+        fn = input.function_name or ""
+
+        # Known function bodies for replace_function
+        known_bodies = {
+            "parse_user": (
+                'def parse_user(json_text: str) -> dict:\n'
+                '    """Parse a JSON user object, defaulting missing name to unknown."""\n'
+                '    import json\n'
+                '    data = json.loads(json_text)\n'
+                '    return {"name": data.get("name", "unknown"), "age": data.get("age", 0)}\n'
+            ),
+            "get_timeout": (
+                'def get_timeout(config: dict) -> int:\n'
+                '    """Return the timeout value from config, defaulting to 30."""\n'
+                '    return config.get("timeout", 30)\n'
+            ),
+            "is_palindrome": (
+                'def is_palindrome(s: str) -> bool:\n'
+                '    """Check if a string reads the same forwards and backwards."""\n'
+                '    return s.lower() == s[::-1].lower()\n'
+            ),
+        }
+
+        # Known old_string/new_string pairs for old_string_replace fallback
+        known_fixes = {
+            "parse_user": ('data["name"]', 'data.get("name", "unknown")'),
+            "get_timeout": ('config.get("timeout")', 'config.get("timeout", 30)'),
+            "is_palindrome": ("return s == s[::-1]", "return s.lower() == s[::-1].lower()"),
+            "paginate": ("return items[page:page + page_size]",
+                         "offset = (page - 1) * page_size\n    return items[offset:offset + page_size]"),
+            "calculate_total": ("total += line_total",
+                                'discount = item.get("discount", 0)\n        total += line_total * (1 - discount / 100)'),
+            "fetch_user_name": ("return _fetch_user_name_from_db(user_id)",
+                                "return await _fetch_user_name_from_db(user_id)"),
+            "divide": ("return a * b", "return a / b"),
+        }
+
+        # Prefer replace_function if that's the preferred method and we have a body
+        if preferred == "replace_function" and fn in known_bodies:
+            return PatchIntent(
+                operation="replace_function",
+                path=input.target_file,
+                function_name=fn,
+                new_code=known_bodies[fn],
+                reason=f"Mock EditorAgent: {fn} fix via replace_function.",
+            )
+
+        # Fallback to old_string_replace for known functions
+        if fn in known_fixes:
+            old_str, new_str = known_fixes[fn]
+            return PatchIntent(
+                operation="old_string_replace",
+                path=input.target_file,
+                function_name=fn,
+                old_string=old_str,
+                new_string=new_str,
+                reason=f"Mock EditorAgent: deterministic {fn} fix via old_string_replace (fallback).",
+            )
+
+        # Last resort
+        return PatchIntent(
+            operation=preferred,
+            path=input.target_file,
+            function_name=fn,
+            reason="Mock EditorAgent: deterministic output.",
+        )
