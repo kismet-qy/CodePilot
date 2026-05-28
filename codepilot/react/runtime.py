@@ -266,6 +266,49 @@ This is a mock-mode task with deterministic fixes."""
             return (f"[Round {round_num}] Mock mode: analyzing task requirements "
                     f"and determining the appropriate fix strategy based on "
                     f"known bug patterns for {ctx.get('repo_path', 'unknown repo')}.")
+        if not self.llm or not self.state:
+            return f"[Round {round_num}] Analyzing current state and determining next action."
+
+        # Real mode: call LLM to reason about current state before acting
+        try:
+            task = self.state.state.task_prompt or ""
+            prev_summaries: list[str] = []
+            for obs in self.state.state.observations[-5:]:
+                status = "OK" if obs.success else "FAILED"
+                prev_summaries.append(f"- {obs.tool_name}: {obs.output_summary[:200]} [{status}]")
+
+            prev_block = "\n".join(prev_summaries) if prev_summaries else "(no previous actions)"
+            test_status = "No tests run yet"
+            if self.state.state.test_results:
+                last = self.state.state.test_results[-1]
+                test_status = f"{'PASSED' if last.get('success') else 'FAILED'}: {last.get('stderr', '')[:200]}"
+
+            thought_prompt = (
+                f"Task: {task}\n\n"
+                f"Previous actions and results:\n{prev_block}\n\n"
+                f"Test status: {test_status}\n\n"
+                f"Briefly analyze the current state. What is the ONE most important action "
+                f"to take next? Keep it to 2-3 sentences."
+            )
+
+            messages = [
+                {"role": "system", "content": (
+                    "You are an expert debugger analyzing a coding task. "
+                    "Be concise and action-oriented. Identify the immediate next step."
+                )},
+                {"role": "user", "content": thought_prompt},
+            ]
+            response = self.llm.chat(messages)
+            thought = response.get("content", "")
+            if thought and thought.strip():
+                self.trace.log_milestone("react_thought_llm", {
+                    **ctx, "round": round_num, "thought_size": len(thought),
+                })
+                return f"[Round {round_num}] {thought.strip()[:500]}"
+        except Exception as e:
+            self.trace.log_milestone("react_thought_llm_error", {
+                **ctx, "round": round_num, "error": str(e)[:200],
+            })
         return f"[Round {round_num}] Analyzing current state and determining next action."
 
     def _do_action(
@@ -348,12 +391,16 @@ This is a mock-mode task with deterministic fixes."""
                 messages = [{
                     "role": "system",
                     "content": (
-                        "You are CodePilot, an AI coding agent. Complete the coding task. "
-                        "Read files first, then modify code, then run tests. "
-                        "For Python files, PREFER replace_function over edit_file: "
-                        "provide the function_name and new_function_code (complete function body). "
-                        "This avoids old_string matching issues. "
-                        "Only use edit_file as a fallback for very small changes."
+                        "You are CodePilot, an AI coding agent. "
+                        "YOU MUST respond with one or more tool calls. Do NOT output text only. "
+                        "EVERY response must be a JSON tool_call — never explain what you plan to do, "
+                        "just call the tool. "
+                        "For Python files, ALWAYS use replace_function over edit_file: "
+                        "provide function_name and new_function_code (the COMPLETE corrected function). "
+                        "Never use edit_file for Python unless it is a single-line change. "
+                        "If you have already read the source, go straight to replace_function. "
+                        "Do NOT re-read files you already have. "
+                        "After making changes, run the test command via bash."
                     ),
                 }, {
                     "role": "user",
@@ -858,6 +905,102 @@ This is a mock-mode task with deterministic fixes."""
         """Generate a reflection on the last action."""
         if self.mock_llm:
             return self.reflector.reflect_mock(last_step, self.state.state.task_prompt if self.state else "")
+        if not self.llm or not self.state:
+            return self.reflector.reflect(
+                last_step,
+                self.state.state.test_results if self.state else [],
+                self.state.state.changed_files if self.state else [],
+            )
+
+        # Real mode: call LLM to reflect on what happened and suggest next strategy
+        try:
+            task = self.state.state.task_prompt or ""
+            step_desc = (
+                f"Action: {last_step.tool_name}\n"
+                f"Result: {'SUCCESS' if last_step.success else 'FAILED'}\n"
+                f"Details: {last_step.observation_summary[:300]}\n"
+            )
+            if last_step.error:
+                step_desc += f"Error: {last_step.error[:300]}\n"
+
+            test_info = "No test results yet"
+            if self.state.state.test_results:
+                last_test = self.state.state.test_results[-1]
+                test_info = (
+                    f"{'PASSED' if last_test.get('success') else 'FAILED'}: "
+                    f"{last_test.get('stderr', '')[:300]}"
+                )
+
+            changed = ", ".join(self.state.state.changed_files) or "none"
+            tools_seen = set(s.tool_name for s in self.state.state.steps if s.tool_name)
+            tools_str = ", ".join(tools_seen) if tools_seen else "none"
+
+            reflection_prompt = (
+                f"Task: {task}\n\n"
+                f"Last step:\n{step_desc}\n"
+                f"Test results: {test_info}\n"
+                f"Changed files so far: {changed}\n"
+                f"Tools used so far: {tools_str}\n\n"
+                f"Analyze what happened. Output a JSON with these fields:\n"
+                f'{{"what_worked": "...", "what_failed": "...", '
+                f'"should_retry": true/false, '
+                f'"next_strategy": "What specific action should be taken next"}}'
+            )
+
+            messages = [
+                {"role": "system", "content": (
+                    "You are a code reviewer analyzing a bug-fixing attempt. "
+                    "Output valid JSON only. Be specific about what to try next."
+                )},
+                {"role": "user", "content": reflection_prompt},
+            ]
+            response = self.llm.chat(messages)
+            content = response.get("content", "")
+
+            if content:
+                try:
+                    import json
+                    parsed = json.loads(content)
+                except (json.JSONDecodeError, ValueError):
+                    # Try to extract JSON from markdown
+                    if "```json" in content:
+                        block = content.split("```json")[1].split("```")[0]
+                        try:
+                            parsed = json.loads(block)
+                        except (json.JSONDecodeError, ValueError):
+                            parsed = {}
+                    elif "{" in content and "}" in content:
+                        start = content.index("{")
+                        end = content.rindex("}") + 1
+                        try:
+                            parsed = json.loads(content[start:end])
+                        except (json.JSONDecodeError, ValueError):
+                            parsed = {}
+                    else:
+                        parsed = {}
+
+                reflection = Reflection(
+                    previous_action=last_step.tool_name,
+                    what_worked=parsed.get("what_worked", "") or (
+                        f"Completed {last_step.tool_name}" if last_step.success else ""
+                    ),
+                    what_failed=parsed.get("what_failed", "") or (
+                        last_step.error[:200] if last_step.error else ""
+                    ),
+                    next_strategy=parsed.get("next_strategy", "") or (
+                        "Retry with corrected approach" if not last_step.success
+                        else "Continue to verification"
+                    ),
+                )
+                self.trace.log_milestone("react_reflection_llm", {
+                    **ctx, "next_strategy": reflection.next_strategy[:200],
+                })
+                return reflection
+        except Exception as e:
+            self.trace.log_milestone("react_reflection_llm_error", {
+                **ctx, "error": str(e)[:200],
+            })
+
         return self.reflector.reflect(
             last_step,
             self.state.state.test_results if self.state else [],
