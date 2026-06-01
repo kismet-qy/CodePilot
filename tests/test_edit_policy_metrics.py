@@ -11,23 +11,23 @@ from codepilot.eval.failure_analyzer import analyze_failure
 class TestInferTargetFunction:
     def test_infers_parse_user(self):
         result = infer_target_function("Fix parse_user KeyError in json_parser")
-        assert result == "parse_user"
+        assert result.function_name == "parse_user"
 
     def test_infers_get_timeout(self):
         result = infer_target_function("Fix get_timeout default value")
-        assert result == "get_timeout"
+        assert result.function_name == "get_timeout"
 
     def test_infers_is_palindrome(self):
         result = infer_target_function("Fix is_palindrome case sensitivity")
-        assert result == "is_palindrome"
+        assert result.function_name == "is_palindrome"
 
     def test_infers_paginate(self):
         result = infer_target_function("Fix paginate offset calculation")
-        assert result == "paginate"
+        assert result.function_name == "paginate"
 
     def test_returns_none_for_unknown(self):
         result = infer_target_function("Fix some random unknown function")
-        assert result is None
+        assert result.function_name is None
 
 
 class TestEditPolicyTraceEvents:

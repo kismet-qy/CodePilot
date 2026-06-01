@@ -98,6 +98,16 @@ def execute_grep(repo_path: Path, args: dict[str, Any]) -> str:
         return f"Error searching: {e}"
 
 
+_EXCLUDED_DIRS = {".git", ".venv", ".venv-smoke", "venv", "env",
+                  "__pycache__", ".pytest_cache", "site-packages",
+                  "dist", "build", "node_modules", ".tox", ".eggs"}
+
+
+def _is_excluded_path(path: Path) -> bool:
+    """Check if any component of the path is in the excluded dirs set."""
+    return any(part in _EXCLUDED_DIRS for part in path.parts)
+
+
 def execute_glob(repo_path: Path, args: dict[str, Any]) -> str:
     """Execute a glob tool call."""
     pattern = args.get("pattern", "**/*")
@@ -105,7 +115,9 @@ def execute_glob(repo_path: Path, args: dict[str, Any]) -> str:
         matches = sorted(
             str(p.relative_to(repo_path))
             for p in repo_path.glob(pattern)
-            if not p.name.startswith(".") and ".git" not in str(p)
+            if (not p.name.startswith(".")
+                and ".git" not in str(p)
+                and not _is_excluded_path(p))
         )
         return "\n".join(matches[:100]) or "(no matches)"
     except Exception as e:

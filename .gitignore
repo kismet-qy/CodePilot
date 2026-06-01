@@ -9,4 +9,5 @@ runs/
 dist/
 .env
 third_party/
+third_party_smoke/
 references/

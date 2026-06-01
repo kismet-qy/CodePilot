@@ -14,6 +14,16 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
     analysis = {
         "failure_category": "unknown",
         "failure_reason": "",
+        "skill_mismatch": False,
+        "file_path_resolution_failure": False,
+        "no_tool_call": False,
+        "dependency_directory_pollution": False,
+        "target_function_inference_wrong_function": False,
+        "llm_no_tool_call_in_react_loop": False,
+        "action_bridge_fallback_triggered": False,
+        "action_bridge_fallback_succeeded": False,
+        "action_bridge_fallback_failed": False,
+        "action_bridge_fallback_no_patch": False,
         "evidence": [],
         "edit_attempted_but_no_diff": False,
         "robust_edit_method_used": False,
@@ -106,6 +116,24 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
                     analysis["patch_intents_failed"] = analysis.get("patch_intents_failed", 0) + 1
                     analysis["evidence"].append(
                         f"patch_intent_failed: {event.get('operation','')} - {event.get('error','')[:150]}")
+
+                # v0.2.5: detect target function inference mismatch
+                if et in ("target_function_inferred",):
+                    inferred = event.get("function_name", "")
+                    signals = event.get("signals", [])
+                    candidates = event.get("candidates", [])
+                    # Check if inferred func has test evidence but is wrong
+                    if inferred and candidates:
+                        top_candidate = candidates[0] if candidates else {}
+                        top_name = top_candidate.get("name", "")
+                        # If there's a candidate with called_in_test signal but it's not the inferred one
+                        has_test_signal = any("called_in_test" in s for s in signals)
+                        if not has_test_signal and top_name != inferred:
+                            analysis["_inferred_func"] = inferred
+                            analysis["_test_func"] = top_name
+                            analysis.setdefault("evidence", []).append(
+                                f"target_func_inferred: {inferred} but test indicates {top_name}")
+                            analysis["target_function_inference_wrong_function"] = True
         except Exception:
             pass
 
@@ -181,6 +209,80 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
                 break
 
     # Categorize
+
+    # --- v0.2.5: Detect dependency directory pollution ---
+    dep_pollution = any(
+        ("site-packages" in (e if isinstance(e, str) else e.get("summary", "")))
+        or (".venv" in (e if isinstance(e, str) else e.get("summary", "")))
+        for e in analysis.get("evidence", [])
+    )
+    if dep_pollution:
+        analysis["dependency_directory_pollution"] = True
+
+    # Detect file path resolution failure: read_file miss + unique candidate exists
+    file_path_fail = any(
+        "Did you mean" in (e if isinstance(e, str) else e.get("summary", ""))
+        for e in analysis.get("evidence", [])
+    )
+    if file_path_fail:
+        analysis["file_path_resolution_failure"] = True
+
+    # Detect skill mismatch: skill matched but task context contradicts
+    skill_matched = analysis.get("_skill_matched", "")
+    task_context = analysis.get("_task_prompt", "")
+    if skill_matched and task_context:
+        _anti_pairs = {
+            ("async_await_fix", "slug"): True,
+            ("async_await_fix", "separator"): True,
+            ("async_await_fix", "strip"): True,
+            ("async_await_fix", "normalize"): True,
+        }
+        for (skill, ctx_kw), _ in _anti_pairs.items():
+            if skill_matched == skill and ctx_kw in task_context.lower():
+                analysis["skill_mismatch"] = True
+                analysis["evidence"].append(
+                    f"skill_mismatch: matched '{skill_matched}' but task contains '{ctx_kw}'")
+                break
+
+    # Detect no_tool_call: only noop actions across all rounds
+    if edit_attempts == 0 and patch_attempts == 0:
+        evidence_items = analysis.get("evidence", [])
+        all_noop = len(evidence_items) > 0 and all(
+            ("No action taken this round." in (e if isinstance(e, str) else str(e)))
+            for e in evidence_items
+        )
+        if all_noop:
+            analysis["no_tool_call"] = True
+
+    # v0.2.5: Detect llm_no_tool_call + action bridge events from trace
+    if trace_file.exists():
+        try:
+            all_react_actions = []
+            bridge_events = set()
+            for line in trace_file.read_text(encoding="utf-8").strip().split("\n"):
+                if not line.strip(): continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError: continue
+                et = event.get("event_type", "")
+                tool = event.get("tool_name", "")
+                if et == "react_action":
+                    all_react_actions.append(tool)
+                if "action_bridge_fallback" in et:
+                    bridge_events.add(et)
+            if all_react_actions and all(t == "noop" for t in all_react_actions):
+                analysis["llm_no_tool_call_in_react_loop"] = True
+            if "action_bridge_fallback_started" in bridge_events:
+                analysis["action_bridge_fallback_triggered"] = True
+            if "action_bridge_fallback_patch_applied" in bridge_events:
+                analysis["action_bridge_fallback_succeeded"] = True
+            if "action_bridge_fallback_patch_failed" in bridge_events:
+                analysis["action_bridge_fallback_failed"] = True
+            if "action_bridge_fallback_no_patch" in bridge_events:
+                analysis["action_bridge_fallback_no_patch"] = True
+        except Exception:
+            pass
+
     if (edit_attempts > 0 or patch_attempts > 0) and diff_empty:
         analysis["failure_category"] = "edit_attempted_but_no_diff"
         analysis["edit_attempted_but_no_diff"] = True
@@ -276,6 +378,51 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
     elif analysis.get("edit_policy_selected_count", 0) > 0 and not analysis.get("robust_edit_method_used", False):
         analysis["failure_category"] = "edit_policy_violation"
         analysis["failure_reason"] = "Edit policy was selected but the actual edit method does not match."
+    elif analysis.get("skill_mismatch", False):
+        analysis["failure_category"] = "skill_mismatch"
+        analysis["failure_reason"] = (
+            "SkillMatcher selected a skill whose triggers contradict the task context. "
+            f"Matched: {skill_matched}. Task contains anti-match keywords."
+        )
+    elif analysis.get("file_path_resolution_failure", False):
+        analysis["failure_category"] = "file_path_resolution_failure"
+        analysis["failure_reason"] = (
+            "LLM used an incorrect file path (basename only vs nested path). "
+            "The file exists in a subdirectory but was referenced without the subdirectory prefix."
+        )
+    elif analysis.get("no_tool_call", False):
+        analysis["failure_category"] = "no_tool_call"
+        analysis["failure_reason"] = (
+            "All ReAct rounds produced 'noop' actions — LLM understood the task "
+            "but never output a tool_call JSON in any round."
+        )
+    elif analysis.get("dependency_directory_pollution", False):
+        analysis["failure_category"] = "dependency_directory_pollution"
+        analysis["failure_reason"] = (
+            "Glob or read_file results were polluted by dependency directories "
+            "(e.g., .venv-smoke/site-packages). Exclude venv dirs from repo navigation."
+        )
+    elif analysis.get("target_function_inference_wrong_function", False):
+        analysis["failure_category"] = "target_function_inference_wrong_function"
+        inferred = analysis.get("_inferred_func", "unknown")
+        expected = analysis.get("_test_func", "unknown")
+        analysis["failure_reason"] = (
+            f"Target function inference selected {inferred}, "
+            f"but test evidence points to {expected}. "
+            f"The inferred function may be a helper while the actual bug is in a public API function."
+        )
+    elif analysis.get("action_bridge_fallback_failed", False):
+        analysis["failure_category"] = "action_bridge_fallback_failed"
+        analysis["failure_reason"] = "Action bridge fallback triggered but patch generation or application failed."
+    elif analysis.get("action_bridge_fallback_no_patch", False):
+        analysis["failure_category"] = "action_bridge_fallback_failed"
+        analysis["failure_reason"] = "Action bridge fallback triggered but EditorAgent produced no valid PatchIntent."
+    elif analysis.get("action_bridge_fallback_succeeded", False) and edit_attempts == 0:
+        analysis["failure_category"] = "action_bridge_fallback_succeeded_but_no_diff"
+        analysis["failure_reason"] = "Action bridge fallback reported success but no diff was produced."
+    elif analysis.get("llm_no_tool_call_in_react_loop", False):
+        analysis["failure_category"] = "llm_no_tool_call_in_react_loop"
+        analysis["failure_reason"] = "All ReAct loop rounds produced noop — LLM never output a tool_call in any round."
     else:
         analysis["failure_category"] = "unknown"
         analysis["failure_reason"] = "Failure reason could not be determined from trace."

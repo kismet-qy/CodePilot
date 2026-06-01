@@ -70,7 +70,20 @@ def execute_read_file(repo_path: Path, args: dict[str, Any]) -> str:
         return f"Error: path '{file_path}' is outside repository"
 
     if not full_path.exists():
-        return f"Error: file not found: {file_path}"
+        suggestion = ""
+        try:
+            basename = Path(file_path).name
+            from .search_tools import _is_excluded_path
+            candidates = [
+                str(p.relative_to(repo_path.resolve()))
+                for p in repo_path.resolve().rglob(basename)
+                if p.is_file() and not _is_excluded_path(p)
+            ]
+            if len(candidates) == 1 and candidates[0] != file_path:
+                suggestion = f". Did you mean {candidates[0]}?"
+        except Exception:
+            pass
+        return f"Error: file not found: {file_path}{suggestion}"
 
     try:
         content = full_path.read_text(encoding="utf-8")

@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix slug generation to remove leading/trailing separator characters",
+    "test": "pytest",
+    "fix_type": "add_strip_or_trim",
+    "success": true
+  }
+]

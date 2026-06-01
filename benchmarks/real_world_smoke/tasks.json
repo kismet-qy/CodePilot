@@ -1,0 +1,37 @@
+[
+  {
+    "task_id": "real_smoke_python_slugify_separator_strip",
+    "task_origin": "real_world_repo_synthetic_bug",
+    "source_repo": "https://github.com/un33k/python-slugify",
+    "source_commit": "7b6d5d96c1995e6dccb39a19a13ba78d7d0a3ee4",
+    "local_path": "third_party_smoke/workspaces/python_slugify_smoke_buggy",
+    "problem_statement": "Slug generation produces leading or trailing separator characters (dashes) in the output when the input text contains leading/trailing whitespace or special characters. The slug should never start or end with a separator character.",
+    "test_command": "python -m pytest test.py test_codepilot_smoke.py",
+    "expected_files": ["slugify/slugify.py"],
+    "category": "bugfix",
+    "status": "completed",
+    "result": "failed",
+    "test_passed": false,
+    "changed_files": [],
+    "diff_non_empty": false,
+    "failure_category": "target_function_tiebreak_and_file_mapping",
+    "notes": "A1-A6: 6 attempts, 4 system layers validated. A6 final state: (1) source/test context collected ✅ (12284 chars source, 9235 chars test, test.py + test_codepilot_smoke.py); (2) infer_target_function correctly extracted all 4 functions called in tests; (3) BUT 4-way tie at score=5 (parse_args, slugify_params, smart_truncate, slugify all called in test imports); tiebreaker selected 'parse_args' (alphabetically first) instead of 'slugify'; (4) _find_target_file mapped parse_args → parse_args.py (wrong — it's in slugify/__main__.py); (5) action_bridge_fallback triggered, generated old_string_replace PatchIntent for parse_args.py, but File not found. Root cause: scoring tiebreak + _find_target_file lacking module-level file resolution. Next: use file_stem match as tiebreaker (slugify matches slugify/slugify.py) and AST module-level function→file mapping. v0.2.5 intentionally stops here."
+  },
+  {
+    "task_id": "real_smoke_textdistance_hamming_unequal",
+    "task_origin": "real_world_repo_synthetic_bug",
+    "source_repo": "https://github.com/life4/textdistance",
+    "source_commit": "d6a68d61088a40eef5c88191ccf79323dbf34850",
+    "local_path": "third_party_smoke/workspaces/textdistance_smoke_buggy",
+    "problem_statement": "Hamming distance returns 0 for unequal-length strings, silently ignoring extra characters in the longer string.",
+    "test_command": "python -m pytest tests/test_edit/test_hamming.py tests/test_codepilot_smoke.py",
+    "expected_files": ["textdistance/algorithms/edit_based.py"],
+    "category": "bugfix",
+    "status": "baseline_failed_ready",
+    "result": "pending",
+    "changed_files": [],
+    "diff_non_empty": null,
+    "failure_category": "",
+    "notes": "Not yet run. Synthetic bug injected: changed '_zip = zip if self.truncate else zip_longest' to always use 'zip' in Hamming.__call__. numpy-dependent algorithms excluded from test scope."
+  }
+]

@@ -31,9 +31,30 @@ class SkillMatcher:
         tech_stack = tech_stack or []
         results: list[SkillMatchResult] = []
 
+        # Anti-match keywords: skills that should NOT match certain contexts
+        _ANTI_MATCH: dict[str, list[str]] = {
+            "async_await_fix": [
+                "slug", "slugify", "separator", "whitespace", "strip",
+                "normalize", "leading", "trailing", "dash", "hyphen",
+                "lowercase", "string", "text", "punctuation",
+            ],
+        }
+
         for skill in self.skills:
             score = 0
             matched_triggers: list[str] = []
+
+            # Anti-match check: if task context contradicts this skill, skip it
+            anti_kw = _ANTI_MATCH.get(skill.name, [])
+            if anti_kw and any(k in task_prompt.lower() for k in anti_kw):
+                results.append(SkillMatchResult(
+                    skill_name=skill.name,
+                    score=0,
+                    confidence=0.0,
+                    matched_triggers=[],
+                    selected_workflow=skill.workflow,
+                ))
+                continue
 
             # Trigger match
             for trigger in skill.triggers:

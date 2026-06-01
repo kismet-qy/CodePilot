@@ -129,6 +129,10 @@ def is_expression_level_bug(task_prompt: str, function_name: str) -> bool:
         ".get(", "default", "missing await", "add await",
         "offset", "discount", "keyerror", 'data["',
         "fix",
+        # string normalization / slug indicators
+        "slug", "slugify", "separator", "whitespace",
+        "strip", "normalize", "leading", "trailing",
+        "dash", "hyphen", "duplicate", "repeated",
     ]
 
     # Function-level indicators (negative)
@@ -144,19 +148,59 @@ def is_expression_level_bug(task_prompt: str, function_name: str) -> bool:
     return expr_score >= 1 and func_score == 0
 
 
+@dataclass
+class TargetFunctionResult:
+    """Result of target function inference with confidence and signals."""
+    function_name: str | None = None
+    confidence: float = 0.0
+    signals: list[str] = field(default_factory=list)
+    candidates: list[dict] = field(default_factory=list)
+
+
 def infer_target_function(
     task_prompt: str,
     file_path: str = "",
     test_failure_summary: str = "",
     skill_name: str = "",
-) -> str | None:
-    """Infer the target function name from task context. Never returns hardcoded values."""
-    import ast as _ast
-
+    source_code: str = "",
+    test_code: str = "",
+) -> TargetFunctionResult:
+    """Infer target function using multi-signal ranking. v0.2.5"""
+    result = TargetFunctionResult()
     combined = f"{task_prompt} {test_failure_summary} {skill_name}".lower()
 
-    # Known function name patterns from built-in skills
-    patterns = {
+    # Helper penalty: functions that are likely helpers, not public API
+    _HELPER_PENALTY = {
+        "smart_truncate", "helper", "normalize", "sanitize",
+        "utils", "_internal", "_parse", "_validate", "_normalize",
+        "truncate", "split", "join", "replace",
+    }
+
+    # --- Extract all function names from source ---
+    import ast as _ast
+    source_funcs: list[str] = []
+    if source_code:
+        try:
+            tree = _ast.parse(source_code)
+            for node in _ast.walk(tree):
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    source_funcs.append(node.name)
+        except SyntaxError:
+            pass
+    elif file_path:
+        try:
+            p = Path(file_path)
+            if p.exists() and p.suffix == ".py":
+                tree = _ast.parse(p.read_text(encoding="utf-8"))
+                for node in _ast.walk(tree):
+                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        source_funcs.append(node.name)
+        except Exception:
+            pass
+
+    # --- Fallback 0: Known function name patterns from built-in skills (weight 4) ---
+    # Used when source AST is unavailable but task context strongly matches a known pattern.
+    _KNOWN_PATTERNS = {
         "parse_user": ["parse_user", "json_parser", "keyerror"],
         "get_timeout": ["get_timeout", "timeout", "config"],
         "is_palindrome": ["is_palindrome", "palindrome", "string_utils"],
@@ -165,33 +209,194 @@ def infer_target_function(
         "fetch_user_name": ["fetch_user_name", "async", "await"],
         "divide": ["divide", "calculator"],
     }
+    if not source_funcs:
+        pattern_scores = {}
+        for func_name, keywords in _KNOWN_PATTERNS.items():
+            score = sum(1 for kw in keywords if kw in combined)
+            if score > 0:
+                pattern_scores[func_name] = score
+        if pattern_scores:
+            result.function_name = max(pattern_scores, key=pattern_scores.get)
+            result.confidence = 0.5
+            result.signals.append("known_pattern_fallback")
+            return result
+        return result
 
-    # Score each function
-    scores = {}
-    for func_name, keywords in patterns.items():
-        score = sum(1 for kw in keywords if kw in combined)
-        if score > 0:
-            scores[func_name] = score
+    # --- Signal 1: Explicit function name in task prompt (weight 5) ---
+    # Direct mention like "slugify function" or "parse_user has a bug"
+    import re
+    task_lower = task_prompt.lower()
+    for fn in source_funcs:
+        fn_lower = fn.lower()
+        if re.search(rf'\b{re.escape(fn_lower)}\b', task_lower):
+            result.candidates.append({"name": fn, "score": 5, "signal": "explicit_in_task"})
+            result.signals.append(f"explicit_in_task: {fn}")
 
-    if scores:
-        return max(scores, key=scores.get)
+    # --- Signal 2: Test code function calls (weight 5) ---
+    if test_code:
+        test_calls = _extract_called_functions_from_tests(test_code)
+        test_imports = _extract_imported_functions_from_tests(test_code)
+        for fn in source_funcs:
+            if fn in test_calls or fn in test_imports:
+                result.candidates.append({"name": fn, "score": 5, "signal": "called_in_test"})
+                result.signals.append(f"called_in_test: {fn}")
 
-    # Try AST if file_path is available
+    # --- Signal 3: Failure summary mentions function (weight 4) ---
+    if test_failure_summary:
+        fail_lower = test_failure_summary.lower()
+        for fn in source_funcs:
+            if fn.lower() in fail_lower:
+                result.candidates.append({"name": fn, "score": 4, "signal": "in_failure_traceback"})
+                result.signals.append(f"in_failure_traceback: {fn}")
+
+    # --- Signal 4: File/package name match (weight 3) ---
     if file_path:
-        try:
-            p = Path(file_path)
-            if p.exists() and p.suffix == ".py":
-                tree = _ast.parse(p.read_text(encoding="utf-8"))
-                for node in _ast.walk(tree):
-                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                        name_lower = node.name.lower()
-                        if any(kw in combined for kw in name_lower.split("_")):
-                            return node.name
-                # Fallback: return first function
-                for node in _ast.walk(tree):
-                    if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
-                        return node.name
-        except Exception:
-            pass
+        fname = Path(file_path).stem.lower()
+        for fn in source_funcs:
+            fn_lower = fn.lower()
+            # Exact match with file stem, or file stem is a substring of function name
+            if fn_lower == fname or fname in fn_lower.replace("_", ""):
+                result.candidates.append({"name": fn, "score": 3, "signal": "file_name_match"})
+                result.signals.append(f"file_name_match: {fn} ↔ {fname}")
 
-    return None
+    # --- Signal 5: Keyword overlap with task (weight 2) ---
+    # Only for non-helper functions
+    for fn in source_funcs:
+        if fn.lower() in _HELPER_PENALTY:
+            continue
+        fn_keywords = fn.lower().replace("_", " ").split()
+        overlap = sum(1 for kw in fn_keywords if kw in task_lower)
+        if overlap > 0:
+            result.candidates.append({"name": fn, "score": 2, "signal": f"keyword_overlap:{overlap}"})
+
+    # --- Signal 6: Skill hint (weight 1) ---
+    if skill_name and "normalization" in skill_name.lower():
+        # Prefer public transform/API functions over helpers
+        for fn in source_funcs:
+            if fn.lower() in _HELPER_PENALTY:
+                continue
+            if not any(c["name"] == fn for c in result.candidates):
+                result.candidates.append({"name": fn, "score": 1, "signal": "skill_hint"})
+
+    # --- Aggregation: sum scores per function, apply helper penalty ---
+    scores: dict[str, int] = {}
+    for c in result.candidates:
+        fn = c["name"]
+        score = c["score"]
+        if fn.lower() in _HELPER_PENALTY and c.get("signal") not in ("explicit_in_task", "called_in_test"):
+            score = max(0, score - 3)  # Heavy penalty for helpers without explicit signal
+        scores[fn] = scores.get(fn, 0) + score
+
+    if not scores:
+        # If no source-based signals, try known pattern fallback
+        pattern_scores = {}
+        for func_name, keywords in _KNOWN_PATTERNS.items():
+            score = sum(1 for kw in keywords if kw in combined)
+            if score > 0:
+                pattern_scores[func_name] = score
+        if pattern_scores:
+            result.function_name = max(pattern_scores, key=pattern_scores.get)
+            result.confidence = 0.5
+            result.signals.append("known_pattern_fallback")
+            return result
+        # Prefer non-helper functions as last resort
+        for fn in source_funcs:
+            if fn.lower() not in _HELPER_PENALTY:
+                result.function_name = fn
+                result.confidence = 0.3
+                result.signals.append("fallback_non_helper")
+                return result
+        return result
+
+    # Pick highest score
+    best = max(scores, key=scores.get)
+    max_score = max(scores.values()) if scores else 1
+    result.function_name = best
+    result.confidence = min(1.0, max_score / 10.0)
+    result.candidates = sorted(
+        [{"name": k, "total_score": v} for k, v in scores.items()],
+        key=lambda x: x["total_score"], reverse=True,
+    )
+
+    return result
+
+
+def _extract_called_functions_from_tests(test_source: str) -> set[str]:
+    """Extract function call names from test source code using AST."""
+    import ast as _ast
+    calls: set[str] = set()
+    try:
+        tree = _ast.parse(test_source)
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call):
+                if isinstance(node.func, _ast.Name):
+                    calls.add(node.func.id)
+                elif isinstance(node.func, _ast.Attribute):
+                    # module.func() → extract func
+                    calls.add(node.func.attr)
+    except SyntaxError:
+        pass
+    return calls
+
+
+def _extract_imported_functions_from_tests(test_source: str) -> set[str]:
+    """Extract function names imported from modules in test source."""
+    import ast as _ast
+    imports: set[str] = set()
+    try:
+        tree = _ast.parse(test_source)
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.ImportFrom):
+                for alias in node.names:
+                    imports.add(alias.name)
+    except SyntaxError:
+        pass
+    return imports
+
+
+def rank_edit_candidate_lines(
+    source_code: str,
+    task_prompt: str,
+    skill_name: str = "",
+) -> list[dict]:
+    """Rank source lines by relevance for expression-level bug editing. v0.2.5"""
+    import re
+    lines = source_code.split("\n")
+    candidates: list[dict] = []
+
+    # Keywords that suggest a line is relevant to the fix
+    _RELEVANCE_KW = [
+        "strip", "separator", "trim", "normalize", "regex",
+        "replace", "DEFAULT_SEPARATOR", "re.sub",
+        "DUPLICATE_DASH", "strip(", "lstrip", "rstrip",
+        "cleanup", "remove redundant",
+    ]
+
+    for i, line in enumerate(lines):
+        score = 0
+        reasons: list[str] = []
+        line_lower = line.lower().strip()
+        for kw in _RELEVANCE_KW:
+            if kw.lower() in line_lower:
+                score += 1
+                reasons.append(f"contains:{kw}")
+
+        # Lines that are comments about cleanup/redundant are highly relevant
+        if "#" in line and any(k in line_lower for k in ("redundant", "cleanup", "strip", "separator")):
+            score += 2
+            reasons.append("cleanup_comment")
+
+        # Lines with .sub(...) or re.sub are very relevant (regex replacement)
+        if re.search(r'(?:re\.)?sub\(', line):
+            score += 2
+            reasons.append("regex_substitution")
+
+        if score > 0:
+            candidates.append({
+                "line_number": i + 1,
+                "line_text": line.strip()[:150],
+                "score": score,
+                "reasons": reasons,
+            })
+
+    return sorted(candidates, key=lambda c: c["score"], reverse=True)

@@ -60,8 +60,9 @@ def scan_repo(repo_path: Path) -> dict[str, Any]:
         if not result["test_command"]:
             result["test_command"] = "cargo test"
 
-    # Find source files
-    py_files = list(repo.glob("**/*.py"))
+    # Find source files (exclude venv/dependency dirs)
+    from .search_tools import _is_excluded_path
+    py_files = [f for f in repo.glob("**/*.py") if not _is_excluded_path(f)]
     if py_files:
         # Look for main entry points
         for f in py_files:

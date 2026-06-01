@@ -97,11 +97,12 @@ class ReActRuntime:
                 if read_files:
                     target_file = read_files[-1].tool_args.get("file_path", "")
 
-                target_func = infer_target_function(
+                target_result = infer_target_function(
                     task_prompt=self.state.state.task_prompt if self.state else "",
                     file_path=str(repo_path / target_file) if target_file else "",
                     skill_name="",
                 )
+                target_func = target_result.function_name
 
                 self.trace.log_milestone("code_action_forced", {
                     "round": round_num, "max_rounds": self.max_rounds,
@@ -501,7 +502,29 @@ This is a mock-mode task with deterministic fixes."""
             return Observation(tool_name="read_file", output_summary="Path outside repo", success=False)
 
         if not full_path.exists():
-            return Observation(tool_name="read_file", output_summary=f"File not found: {file_path}", success=False)
+            # Suggest candidate if a unique match exists in a subdirectory
+            suggestion = ""
+            try:
+                basename = Path(file_path).name
+                candidates = [
+                    str(p.relative_to(repo_path.resolve()))
+                    for p in repo_path.resolve().rglob(basename)
+                    if p.is_file()
+                ]
+                from ..tools.search_tools import _is_excluded_path
+                candidates = [c for c in candidates if not _is_excluded_path(
+                    repo_path.resolve() / Path(c).parent)]
+                if len(candidates) == 1 and candidates[0] != file_path:
+                    suggestion = f". Did you mean {candidates[0]}?"
+                elif len(candidates) > 1:
+                    suggestion = f". Possible matches: {', '.join(candidates[:3])}"
+            except Exception:
+                pass
+            return Observation(
+                tool_name="read_file",
+                output_summary=f"File not found: {file_path}{suggestion}",
+                success=False,
+            )
 
         try:
             content = full_path.read_text(encoding="utf-8")

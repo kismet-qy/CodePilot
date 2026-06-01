@@ -153,18 +153,74 @@ class StrategyRunner:
             pass
 
         # Select EditPolicy
-        from ..tools.edit_policy import select_edit_policy, infer_target_function
-        target_func = infer_target_function(
-            task_prompt=self.task_prompt, file_path=str(self.repo_path),
+        from ..tools.edit_policy import select_edit_policy, infer_target_function, rank_edit_candidate_lines
+
+        # --- v0.2.5: Collect source_code and test_code from workspace ---
+        source_code = ""
+        test_code = ""
+        target_file = self._find_target_file("")  # Initial lookup for file scanning
+        _test_files_found: list[str] = []
+        _EXCLUDE = {".venv", ".venv-smoke", "venv", "env", "__pycache__",
+                    ".git", ".pytest_cache", "site-packages", "dist", "build"}
+        try:
+            for py_file in sorted(self.repo_path.glob("**/*.py")):
+                if any(e in py_file.parts for e in _EXCLUDE):
+                    continue
+                rel = str(py_file.relative_to(self.repo_path))
+                # Read source: prefer slugify.py or single-file modules
+                if "test" not in rel.lower() and py_file.stat().st_size < 32000:
+                    content = py_file.read_text(encoding="utf-8")[:4000]
+                    if source_code:
+                        source_code += "\n"
+                    source_code += content
+                # Read tests: collect test files
+                if ("test" in py_file.name.lower() or rel.startswith("tests/")):
+                    content = py_file.read_text(encoding="utf-8")[:8000]
+                    if len(test_code) + len(content) < 20000:
+                        if test_code:
+                            test_code += "\n"
+                        test_code += content
+                        _test_files_found.append(rel)
+            if target_file:
+                # Re-read specific target file for source_code if identified later
+                pass
+        except Exception:
+            pass
+
+        self.trace.log_milestone("target_function_context_collected", {
+            "task_id": self.task_id,
+            "source_file": target_file or "(auto)",
+            "source_code_chars": len(source_code),
+            "test_files": _test_files_found[:5],
+            "test_code_chars": len(test_code),
+            "ignored_dirs": sorted(_EXCLUDE),
+            "success": len(source_code) > 0 or len(test_code) > 0,
+        })
+
+        target_result = infer_target_function(
+            task_prompt=self.task_prompt,
+            source_code=source_code,
+            test_code=test_code,
+            file_path=target_file if target_file else str(self.repo_path),
             skill_name=matched_skill.skill_name if matched_skill else "",
         )
+        target_func = target_result.function_name
         if target_func:
+            # Resolve target_file from inferred function
+            target_file = self._find_target_file(target_func)
             self.trace.log_milestone("target_function_inferred", {
                 "task_id": self.task_id, "function_name": target_func,
+                "confidence": target_result.confidence,
+                "signals": target_result.signals,
+                "candidates": target_result.candidates[:5],
             })
         else:
             self.trace.log_milestone("target_function_inference_failed", {
                 "task_id": self.task_id,
+                "has_source_code": len(source_code) > 0,
+                "has_test_code": len(test_code) > 0,
+                "test_files_count": len(_test_files_found),
+                "candidates": target_result.candidates[:5],
             })
 
         edit_policy = select_edit_policy(
@@ -259,6 +315,106 @@ class StrategyRunner:
         result["skill_name"] = matched_skill.skill_name if matched_skill else "none"
         result["skill_confidence"] = matched_skill.confidence if matched_skill else 0.0
         result["skill_failed_reason"] = "" if code_action_taken else "No code action taken despite skill requiring it"
+
+        # --- v0.2.5: Action Bridge Fallback ---
+        result["action_bridge_fallback_triggered"] = False
+        result["action_bridge_fallback_result"] = "not_triggered"
+        result["fallback_allowed_operations"] = []
+        result["fallback_patch_operation"] = ""
+        result["fallback_changed_files"] = []
+
+        _should_fallback = (
+            not code_action_taken
+            and code_action_required
+            and (target_func is not None or len(_line_candidates) > 0)
+        )
+        if _should_fallback:
+            self.trace.log_milestone("action_bridge_fallback_started", {
+                "task_id": self.task_id,
+                "reason": "code_action_required but no code action taken in ReAct loop",
+                "skill_name": matched_skill.skill_name if matched_skill else "none",
+                "target_file": target_file,
+                "target_function": target_func,
+                "edit_scope": "expression_level_bug",
+                "allowed_operations": edit_policy.preferred_methods,
+                "line_candidates_count": 0,
+            })
+            result["action_bridge_fallback_triggered"] = True
+
+            # Build allowed operations for expression-level bug
+            _allowed_ops = edit_policy.preferred_methods
+            if "replace_function" in _allowed_ops:
+                _allowed_ops = [o for o in _allowed_ops if o != "replace_function"]
+                _allowed_ops.append("replace_function")  # move to end as final fallback
+            result["fallback_allowed_operations"] = _allowed_ops
+
+            # Read latest source
+            _source = ""
+            if target_file:
+                try:
+                    _full = (self.repo_path / target_file)
+                    if _full.exists():
+                        _source = _full.read_text(encoding="utf-8")[:4000]
+                except Exception:
+                    pass
+
+            # Get line candidates
+            _line_candidates: list[dict] = []
+            if _source:
+                _line_candidates = [
+                    c for c in rank_edit_candidate_lines(
+                        _source, self.task_prompt,
+                        matched_skill.skill_name if matched_skill else "",
+                    )[:10]
+                ]
+
+            # Try structured fallback patch generation
+            from ..agents.editor import EditorAgent, EditorInput
+            editor = EditorAgent(llm_client=self.llm_client, trace_logger=self.trace)
+            fallback_input = EditorInput(
+                task=self.task_prompt,
+                target_file=target_file,
+                latest_source=_source,
+                planned_change=f"Fix {target_func} function for expression-level bug",
+                preferred_edit_method=_allowed_ops[0] if _allowed_ops else "old_string_replace",
+                fallback_methods=_allowed_ops[1:] if len(_allowed_ops) > 1 else [],
+                function_name=target_func,
+            )
+
+            fb_patch = editor.generate_structured_fallback_patch(fallback_input)
+            if fb_patch and fb_patch.operation:
+                self.trace.log_milestone("action_bridge_fallback_patch_generated", {
+                    "task_id": self.task_id, "operation": fb_patch.operation,
+                    "path": fb_patch.path,
+                })
+                pr = apply_patch_intent(self.repo_path, fb_patch)
+                if pr.success and pr.changed:
+                    self.trace.log_milestone("action_bridge_fallback_patch_applied", {
+                        "task_id": self.task_id, "operation": pr.operation,
+                        "changed_files": pr.changed_files,
+                    })
+                    result["action_bridge_fallback_result"] = "succeeded"
+                    result["fallback_patch_operation"] = pr.operation
+                    result["fallback_changed_files"] = pr.changed_files
+                    result["code_action_taken"] = True
+                    result["edit_method_used"] = pr.operation
+                elif pr.success:
+                    self.trace.log_milestone("action_bridge_fallback_no_patch", {
+                        "task_id": self.task_id, "message": pr.message,
+                    })
+                    result["action_bridge_fallback_result"] = "no_patch"
+                else:
+                    self.trace.log_milestone("action_bridge_fallback_patch_failed", {
+                        "task_id": self.task_id, "error": pr.message,
+                    })
+                    result["action_bridge_fallback_result"] = "failed"
+            else:
+                self.trace.log_milestone("action_bridge_fallback_no_patch", {
+                    "task_id": self.task_id,
+                    "reason": "EditorAgent did not produce a valid PatchIntent",
+                })
+                result["action_bridge_fallback_result"] = "no_patch"
+
         return result
 
     @staticmethod

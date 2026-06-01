@@ -1,0 +1,44 @@
+name: string_normalization_fix
+description: 修复字符串归一化 / 清洗问题，包括 separator、whitespace、strip、slug 等
+triggers:
+  - slug
+  - slugify
+  - separator
+  - whitespace
+  - strip
+  - normalize
+  - leading
+  - trailing
+  - dash
+  - hyphen
+  - lowercase
+  - unicode
+  - special character
+  - duplicate separator
+  - repeated dash
+  - string
+tech_stack:
+  - python
+tools:
+  - read_file
+  - edit_file
+  - replace_lines
+  - glob
+  - grep
+  - bash
+workflow:
+  - locate_string_transformation_function
+  - inspect_tests_for_normalization_expectations
+  - prefer_minimal_localized_edit
+  - check_strip_trim_or_separator_cleanup_logic
+  - preserve_existing_unicode_normalization_and_replacements
+  - run_targeted_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 1
+  do_not_rewrite_whole_library: true
+  do_not_change_function_signatures: true
+  do_not_remove_unicode_normalization: true
+  prefer_old_string_replace_for_single_line_normalization_bugs: true
+  allow_commands:
+    - pytest

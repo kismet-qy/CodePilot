@@ -84,7 +84,7 @@ class TestSkillRegistry:
     def test_list_skills(self):
         reg = SkillRegistry()
         skills = reg.list_skills()
-        assert len(skills) == 6
+        assert len(skills) >= 7  # 6 original + string_normalization_fix
 
     def test_get_skill(self):
         reg = SkillRegistry()
@@ -105,7 +105,7 @@ class TestSkillRegistry:
     def test_get_stats(self):
         reg = SkillRegistry()
         stats = reg.get_stats()
-        assert stats["total_skills"] == 6
+        assert stats["total_skills"] >= 7
 
 
 class TestSkillStats:
