@@ -460,6 +460,127 @@ def _do_old_string_fallback(repo_path: Path, intent: PatchIntent) -> PatchResult
 
 
 # ============================================================
+# v0.2.5: Edit Application Fallback
+# ============================================================
+
+def build_replace_lines_from_failed_old_string(
+    source_code: str,
+    old_string: str,
+    new_string: str,
+    line_candidates: list[dict],
+    task_prompt: str = "",
+    skill_name: str = "",
+) -> PatchIntent | None:
+    """When old_string_replace fails, try to convert to replace_lines."""
+    lines = source_code.split("\n")
+    if not line_candidates or not new_string:
+        return None
+
+    # Find the best candidate line with old_string similarity
+    best_candidate = None
+    best_similarity = 0.0
+    _RELEVANCE_KW = {"strip", "separator", "trim", "normalize", "regex",
+                      "replace", "DEFAULT", "re.sub", "cleanup"}
+
+    for lc in line_candidates[:10]:
+        line_num = lc.get("line_number", 0)
+        if 1 <= line_num <= len(lines):
+            actual = lines[line_num - 1]
+            # Check if old_string appears anywhere in or near this line
+            if old_string and old_string.strip() in actual:
+                best_candidate = lc
+                break
+            # Check keyword relevance
+            score = sum(1 for kw in _RELEVANCE_KW if kw.lower() in actual.lower())
+            if score > best_similarity:
+                best_similarity = score
+                best_candidate = lc
+
+    if not best_candidate:
+        return None
+
+    line_num = best_candidate.get("line_number", 0)
+    if line_num < 1 or line_num > len(lines):
+        return None
+
+    # Build 1-3 line replacement
+    start = line_num
+    end = min(line_num + 1, len(lines))  # default 1-2 lines
+
+    # If next lines are closely related, expand range
+    context = " ".join(lines[max(0, start - 1):min(len(lines), end + 1)]).lower()
+    if any(kw in context for kw in ("re.sub", "duplicate_dash", "cleanup")):
+        end = min(line_num + 2, len(lines))
+
+    if end - start + 1 > 3:
+        return None  # safety: max 3 lines
+
+    new_lines = lines[:start - 1] + new_string.split("\n") + lines[end:]
+    new_source = "\n".join(new_lines)
+
+    # Syntax check
+    try:
+        ast.parse(new_source)
+    except SyntaxError:
+        return None
+
+    return PatchIntent(
+        operation="replace_lines",
+        path="",
+        start_line=start,
+        end_line=end,
+        new_code=new_string,
+        reason=f"Fallback from failed old_string_replace: replaced lines {start}-{end}",
+    )
+
+
+def build_apply_patch_from_candidate_lines(
+    source_code: str,
+    target_file: str = "",
+    line_candidates: list[dict] = None,
+    task_prompt: str = "",
+    skill_name: str = "",
+) -> PatchIntent | None:
+    """Try to generate an apply_patch PatchIntent from candidate lines."""
+    if not line_candidates or not source_code:
+        return None
+
+    lines = source_code.split("\n")
+    top = line_candidates[0] if line_candidates else None
+    if not top:
+        return None
+
+    line_num = top.get("line_number", 0)
+    if line_num < 1 or line_num > len(lines):
+        return None
+
+    actual_line = lines[line_num - 1]
+    # Build a simple unified diff around the candidate
+    context_start = max(0, line_num - 2)
+    context_end = min(len(lines), line_num + 2)
+    old_lines = lines[context_start:context_end]
+    new_lines_placeholder = old_lines[:]
+
+    # Mark candidate line with a hint for replacement
+    if line_num - 1 - context_start < len(new_lines_placeholder):
+        new_lines_placeholder[line_num - 1 - context_start] = (
+            f"{actual_line}  # EDIT CANDIDATE: {top.get('reasons', [''])[0] if top.get('reasons') else 'fix needed'}"
+        )
+
+    patch_text = f"--- a/{target_file or 'source.py'}\n+++ b/{target_file or 'source.py'}\n"
+    patch_text += f"@@ -{context_start + 1},{len(old_lines)} +{context_start + 1},{len(new_lines_placeholder)} @@\n"
+    for ol in old_lines:
+        patch_text += f" {ol}\n"
+
+    return PatchIntent(
+        operation="apply_patch",
+        path=target_file or "",
+        patch_text=patch_text,
+        reason="Fallback from failed old_string_replace: candidate line patch",
+    )
+
+
+# ============================================================
 # Helpers
 # ============================================================
 

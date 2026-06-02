@@ -24,6 +24,9 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
         "action_bridge_fallback_succeeded": False,
         "action_bridge_fallback_failed": False,
         "action_bridge_fallback_no_patch": False,
+        "action_bridge_fallback_not_triggered": False,
+        "semantic_repair_test_status_missing": False,
+        "semantic_repair_not_triggered": False,
         "evidence": [],
         "edit_attempted_but_no_diff": False,
         "robust_edit_method_used": False,
@@ -268,10 +271,16 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
                 tool = event.get("tool_name", "")
                 if et == "react_action":
                     all_react_actions.append(tool)
-                if "action_bridge_fallback" in et:
+                if any(p in et for p in ("action_bridge_fallback", "edit_application", "semantic_repair")):
                     bridge_events.add(et)
             if all_react_actions and all(t == "noop" for t in all_react_actions):
                 analysis["llm_no_tool_call_in_react_loop"] = True
+            if "action_bridge_fallback_skipped" in bridge_events:
+                analysis["action_bridge_fallback_not_triggered"] = True
+            if "semantic_repair_test_status_missing" in bridge_events:
+                analysis["semantic_repair_test_status_missing"] = True
+            if "semantic_repair_skipped" in bridge_events:
+                analysis["semantic_repair_not_triggered"] = True
             if "action_bridge_fallback_started" in bridge_events:
                 analysis["action_bridge_fallback_triggered"] = True
             if "action_bridge_fallback_patch_applied" in bridge_events:
@@ -280,6 +289,12 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
                 analysis["action_bridge_fallback_failed"] = True
             if "action_bridge_fallback_no_patch" in bridge_events:
                 analysis["action_bridge_fallback_no_patch"] = True
+            if "edit_application_replace_lines_succeeded" in bridge_events:
+                analysis["action_bridge_fallback_succeeded"] = True
+            if "edit_application_apply_patch_succeeded" in bridge_events:
+                analysis["action_bridge_fallback_succeeded"] = True
+            if "edit_application_fallback_failed" in bridge_events:
+                analysis["action_bridge_fallback_failed"] = True
         except Exception:
             pass
 
@@ -420,6 +435,15 @@ def analyze_failure(run_dir: Path, task_result: Any = None) -> dict[str, Any]:
     elif analysis.get("action_bridge_fallback_succeeded", False) and edit_attempts == 0:
         analysis["failure_category"] = "action_bridge_fallback_succeeded_but_no_diff"
         analysis["failure_reason"] = "Action bridge fallback reported success but no diff was produced."
+    elif analysis.get("semantic_repair_test_status_missing", False):
+        analysis["failure_category"] = "semantic_repair_test_status_missing"
+        analysis["failure_reason"] = "test_passed field was missing from result dict. Direct ReAct edit produced diff but verification was not stored."
+    elif analysis.get("semantic_repair_not_triggered", False):
+        analysis["failure_category"] = "semantic_repair_not_triggered"
+        analysis["failure_reason"] = "Code was changed and tests failed but semantic repair retry was not triggered. Check skip_reason."
+    elif analysis.get("action_bridge_fallback_not_triggered", False):
+        analysis["failure_category"] = "action_bridge_fallback_not_triggered"
+        analysis["failure_reason"] = "ReAct loop produced no code action but action bridge fallback did not trigger. Check skip_reason in trace."
     elif analysis.get("llm_no_tool_call_in_react_loop", False):
         analysis["failure_category"] = "llm_no_tool_call_in_react_loop"
         analysis["failure_reason"] = "All ReAct loop rounds produced noop — LLM never output a tool_call in any round."

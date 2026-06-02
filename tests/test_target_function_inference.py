@@ -131,6 +131,71 @@ class TestRankEditCandidateLines:
             f"top candidates should include separator/strip lines: {candidates[:3]}"
         )
 
+class TestTiebreak:
+
+    def test_imported_and_called_wins_over_cli_helper(self):
+        """slugify imported AND called in test beats parse_args (CLI helper)."""
+        test_code = "from slugify import slugify\n\ndef test_foo():\n    assert slugify('x') == 'x'\n"
+        source_code = (
+            "def parse_args(argv=None):\n    return {}\n\n"
+            "def slugify_params(args):\n    return args\n\n"
+            "def smart_truncate(s, max_length=0, separator=' '):\n    return s\n\n"
+            "def slugify(text, separator='-', lowercase=True):\n    return text\n"
+        )
+        result = infer_target_function(
+            task_prompt="Slug generation produces leading separator characters.",
+            source_code=source_code, test_code=test_code,
+            file_path="slugify/slugify.py",
+        )
+        assert result.function_name == "slugify", (
+            f"imported_and_called slugify should win, got {result.function_name}. "
+            f"signals={result.signals}"
+        )
+
+    def test_public_api_name_match_tiebreak(self):
+        """When no test calls, file_stem match breaks the tie."""
+        source = "def helper(x):\n    return x\n\ndef slugify(text):\n    return text\n"
+        result = infer_target_function(
+            task_prompt="Fix something",
+            source_code=source, file_path="slugify/slugify.py",
+        )
+        assert result.function_name == "slugify", (
+            f"file_stem match should select slugify, got {result.function_name}"
+        )
+
+    def test_parse_args_still_wins_when_test_directly_calls_it(self):
+        """If test directly imports AND calls parse_args, it should win."""
+        test_code = "from slugify import parse_args\n\ndef test_cli():\n    parse_args([])\n"
+        source = "def slugify(text):\n    return text\n\ndef parse_args(argv=None):\n    return {}\n"
+        result = infer_target_function(
+            task_prompt="Fix CLI argument parsing",
+            source_code=source, test_code=test_code, file_path="slugify/__main__.py",
+        )
+        assert result.function_name == "parse_args", (
+            f"parse_args imported_and_called should win, got {result.function_name}"
+        )
+
+    def test_non_helper_over_helper(self):
+        """When scores tie, non-helper should beat helper."""
+        source = "def smart_truncate(s):\n    return s\n\ndef my_api(text):\n    return text\n"
+        result = infer_target_function(
+            task_prompt="Fix the function",
+            source_code=source,
+        )
+        if result.function_name:
+            assert result.function_name != "smart_truncate", (
+                f"non-helper should beat helper smart_truncate, got {result.function_name}"
+            )
+
+    def test_json_parser_still_works_with_new_logic(self):
+        """parse_user known pattern still works."""
+        result = infer_target_function(
+            task_prompt="Fix parse_user KeyError in json_parser",
+            file_path="json_parser.py",
+        )
+        assert result.function_name == "parse_user"
+
+
     def test_no_relevant_lines_returns_empty(self):
         candidates = rank_edit_candidate_lines(
             "def foo():\n    return 42\n",

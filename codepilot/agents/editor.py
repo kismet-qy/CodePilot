@@ -312,3 +312,61 @@ class EditorAgent:
             )
 
         return None
+
+    def generate_semantic_repair_patch(self, input: EditorInput) -> PatchIntent | None:
+        """Semantic repair when first patch applied but tests still fail. v0.2.5"""
+        if self._mock or not self.llm:
+            return self._mock_semantic_repair(input)
+        try:
+            prompt = (
+                f"Task: {input.task}\nTarget file: {input.target_file}\n"
+                f"Target function: {input.function_name or 'unknown'}\n"
+                f"Previous patch was applied but tests FAILED.\n"
+            )
+            if input.test_failure_summary:
+                prompt += f"\nTest failure:\n{input.test_failure_summary[:800]}\n"
+            if input.latest_source:
+                prompt += f"\n## Current file (with previous patch):\n```python\n{input.latest_source[:2500]}\n```\n"
+            prompt += (
+                f"\nGenerate a CORRECTED PatchIntent JSON. Use old_string_replace or replace_lines. "
+                f'{{"operation": "old_string_replace", "path": "{input.target_file}", '
+                f'"old_string": "EXACT text", "new_string": "CORRECTED text"}}'
+            )
+            messages = [
+                {"role": "system", "content": self.SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ]
+            response = self.llm.chat(messages)
+            content = response.get("content", "")
+            if self.trace:
+                self.trace.log_milestone("semantic_repair_patch_generated", {"content_len": len(content)})
+            intent = parse_patch_intent_from_llm(content)
+            if intent and intent.operation:
+                if not intent.path: intent.path = input.target_file
+                return intent
+            return None
+        except Exception as e:
+            if self.trace:
+                self.trace.log_milestone("semantic_repair_invalid_output", {"error": str(e)[:300]})
+            return None
+
+    def _mock_semantic_repair(self, input: EditorInput) -> PatchIntent | None:
+        fn = input.function_name or ""
+        known_fixes = {
+            "parse_user": ('data["name"]', 'data.get("name", "unknown")'),
+            "get_timeout": ('config.get("timeout")', 'config.get("timeout", 30)'),
+            "is_palindrome": ("return s == s[::-1]", "return s.lower() == s[::-1].lower()"),
+            "paginate": ("return items[page:page + page_size]",
+                        "offset = (page - 1) * page_size\n    return items[offset:offset + page_size]"),
+            "calculate_total": ("total += line_total",
+                               'discount = item.get("discount", 0)\n        total += line_total * (1 - discount / 100)'),
+            "fetch_user_name": ("return _fetch_user_name_from_db(user_id)",
+                              "return await _fetch_user_name_from_db(user_id)"),
+            "divide": ("return a * b", "return a / b"),
+        }
+        if fn in known_fixes:
+            o, n = known_fixes[fn]
+            return PatchIntent(operation="old_string_replace", path=input.target_file,
+                              function_name=fn, old_string=o, new_string=n,
+                              reason=f"Mock semantic repair: {fn}")
+        return None

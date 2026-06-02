@@ -38,6 +38,11 @@ class SkillMatcher:
                 "normalize", "leading", "trailing", "dash", "hyphen",
                 "lowercase", "string", "text", "punctuation",
             ],
+            "string_normalization_fix": [
+                "hamming", "levenshtein", "edit distance",
+                "distance metric", "algorithm", "unequal length",
+                "different length", "normalized distance",
+            ],
         }
 
         for skill in self.skills:

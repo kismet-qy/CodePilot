@@ -133,6 +133,11 @@ def is_expression_level_bug(task_prompt: str, function_name: str) -> bool:
         "slug", "slugify", "separator", "whitespace",
         "strip", "normalize", "leading", "trailing",
         "dash", "hyphen", "duplicate", "repeated",
+        # algorithm boundary indicators
+        "hamming", "levenshtein", "distance metric",
+        "unequal length", "different length", "extra character",
+        "empty string", "boundary", "edge case",
+        "incorrectly returns", "ignoring extra",
     ]
 
     # Function-level indicators (negative)
@@ -169,21 +174,30 @@ def infer_target_function(
     result = TargetFunctionResult()
     combined = f"{task_prompt} {test_failure_summary} {skill_name}".lower()
 
-    # Helper penalty: functions that are likely helpers, not public API
+    # Helper / CLI penalty: functions that are likely helpers, not public API
     _HELPER_PENALTY = {
         "smart_truncate", "helper", "normalize", "sanitize",
         "utils", "_internal", "_parse", "_validate", "_normalize",
         "truncate", "split", "join", "replace",
     }
+    _CLI_HELPER_PENALTY = {
+        "parse_args", "main", "cli", "slugify_params",
+        "setup", "init", "run",
+    }
 
     # --- Extract all function names from source ---
     import ast as _ast
     source_funcs: list[str] = []
+    source_classes: list[str] = []
     if source_code:
         try:
             tree = _ast.parse(source_code)
             for node in _ast.walk(tree):
                 if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    source_funcs.append(node.name)
+                elif isinstance(node, _ast.ClassDef):
+                    source_classes.append(node.name)
+                    # Add class name as candidate for target inference
                     source_funcs.append(node.name)
         except SyntaxError:
             pass
@@ -232,14 +246,23 @@ def infer_target_function(
             result.candidates.append({"name": fn, "score": 5, "signal": "explicit_in_task"})
             result.signals.append(f"explicit_in_task: {fn}")
 
-    # --- Signal 2: Test code function calls (weight 5) ---
+    # --- Signal 2: Test code function calls (weight 5-7) ---
     if test_code:
         test_calls = _extract_called_functions_from_tests(test_code)
         test_imports = _extract_imported_functions_from_tests(test_code)
         for fn in source_funcs:
-            if fn in test_calls or fn in test_imports:
+            in_calls = fn in test_calls
+            in_imports = fn in test_imports
+            if in_calls and in_imports:
+                # Imported AND called: strongest test signal
+                result.candidates.append({"name": fn, "score": 7, "signal": "imported_and_called_in_test"})
+                result.signals.append(f"imported_and_called_in_test: {fn}")
+            elif in_calls:
                 result.candidates.append({"name": fn, "score": 5, "signal": "called_in_test"})
                 result.signals.append(f"called_in_test: {fn}")
+            elif in_imports:
+                result.candidates.append({"name": fn, "score": 3, "signal": "imported_in_test_only"})
+                result.signals.append(f"imported_in_test_only: {fn}")
 
     # --- Signal 3: Failure summary mentions function (weight 4) ---
     if test_failure_summary:
@@ -278,46 +301,118 @@ def infer_target_function(
             if not any(c["name"] == fn for c in result.candidates):
                 result.candidates.append({"name": fn, "score": 1, "signal": "skill_hint"})
 
-    # --- Aggregation: sum scores per function, apply helper penalty ---
+    # --- Aggregation: sum scores, apply penalties, tiebreak ---
     scores: dict[str, int] = {}
+    best_signal: dict[str, str] = {}
+
     for c in result.candidates:
         fn = c["name"]
         score = c["score"]
-        if fn.lower() in _HELPER_PENALTY and c.get("signal") not in ("explicit_in_task", "called_in_test"):
-            score = max(0, score - 3)  # Heavy penalty for helpers without explicit signal
+        signal = c.get("signal", "")
+        fn_lower = fn.lower()
+        # Helper penalty (unless strong direct signal)
+        if fn_lower in _HELPER_PENALTY and signal not in (
+            "imported_and_called_in_test", "called_in_test", "explicit_in_task"):
+            score = max(0, score - 3)
+        # CLI helper penalty (harsher)
+        if fn_lower in _CLI_HELPER_PENALTY and signal != "imported_and_called_in_test":
+            score = max(0, score - 4)
         scores[fn] = scores.get(fn, 0) + score
+        prev = best_signal.get(fn, "")
+        if _signal_rank(signal) > _signal_rank(prev):
+            best_signal[fn] = signal
 
     if not scores:
-        # If no source-based signals, try known pattern fallback
-        pattern_scores = {}
-        for func_name, keywords in _KNOWN_PATTERNS.items():
-            score = sum(1 for kw in keywords if kw in combined)
-            if score > 0:
-                pattern_scores[func_name] = score
-        if pattern_scores:
-            result.function_name = max(pattern_scores, key=pattern_scores.get)
-            result.confidence = 0.5
-            result.signals.append("known_pattern_fallback")
-            return result
-        # Prefer non-helper functions as last resort
-        for fn in source_funcs:
-            if fn.lower() not in _HELPER_PENALTY:
-                result.function_name = fn
-                result.confidence = 0.3
-                result.signals.append("fallback_non_helper")
-                return result
-        return result
+        return _fallback_result(result, source_funcs, combined, _HELPER_PENALTY, _KNOWN_PATTERNS)
 
-    # Pick highest score
-    best = max(scores, key=scores.get)
-    max_score = max(scores.values()) if scores else 1
+    max_score = max(scores.values())
+    top_candidates = [fn for fn, s in scores.items() if s == max_score]
+
+    if len(top_candidates) > 1:
+        best = _apply_tiebreak(top_candidates, best_signal, source_funcs, file_path, result)
+    else:
+        best = top_candidates[0]
+
     result.function_name = best
     result.confidence = min(1.0, max_score / 10.0)
     result.candidates = sorted(
-        [{"name": k, "total_score": v} for k, v in scores.items()],
+        [{"name": k, "total_score": scores[k], "best_signal": best_signal.get(k, "")}
+         for k in scores],
         key=lambda x: x["total_score"], reverse=True,
     )
 
+    return result
+
+
+def _signal_rank(signal: str) -> int:
+    _rank = {"imported_and_called_in_test": 7, "called_in_test": 6,
+             "explicit_in_task": 5, "in_failure_traceback": 4,
+             "file_name_match": 3, "keyword_overlap": 2,
+             "imported_in_test_only": 1, "skill_hint": 0}
+    return _rank.get(signal, 0)
+
+
+def _apply_tiebreak(top, best_signal, source_funcs, file_path, result):
+    # Rule a: imported_and_called_in_test
+    for fn in top:
+        if best_signal.get(fn) == "imported_and_called_in_test":
+            result.signals.append(f"tiebreak_reason: imported_and_called_in_test for {fn}")
+            return fn
+    # Rule b: called_in_test
+    for fn in top:
+        if best_signal.get(fn) == "called_in_test":
+            result.signals.append(f"tiebreak_reason: called_in_test for {fn}")
+            return fn
+    # Rule c: explicit_in_task
+    for fn in top:
+        if best_signal.get(fn) == "explicit_in_task":
+            result.signals.append(f"tiebreak_reason: explicit_in_task for {fn}")
+            return fn
+    # Rule d: public_api_name_match
+    if file_path:
+        fstem = Path(file_path).stem.lower()
+        for fn in top:
+            if fn.lower() == fstem:
+                result.signals.append(f"tiebreak_reason: public_api_name_match {fn} ↔ {fstem}")
+                return fn
+    # Rule g: non_helper preferred
+    non_h = [fn for fn in top if not _is_helper_or_cli(fn)]
+    if non_h:
+        result.signals.append(f"tiebreak_reason: non_helper_over_helper ({non_h[0]})")
+        return non_h[0]
+    # Rule h: source order
+    for fn in source_funcs:
+        if fn in top:
+            result.signals.append(f"tiebreak_reason: source_order for {fn}")
+            return fn
+    return top[0]
+
+
+def _is_helper_or_cli(fn: str) -> bool:
+    _h = {"smart_truncate", "helper", "normalize", "sanitize", "utils",
+          "_internal", "_parse", "_validate", "_normalize", "truncate",
+          "split", "join", "replace"}
+    _c = {"parse_args", "main", "cli", "slugify_params", "setup", "init", "run"}
+    return fn.lower() in _h or fn.lower() in _c
+
+
+def _fallback_result(result, source_funcs, combined, helper_set, known_patterns):
+    pattern_scores = {}
+    for func_name, keywords in known_patterns.items():
+        score = sum(1 for kw in keywords if kw in combined)
+        if score > 0:
+            pattern_scores[func_name] = score
+    if pattern_scores:
+        result.function_name = max(pattern_scores, key=pattern_scores.get)
+        result.confidence = 0.5
+        result.signals.append("known_pattern_fallback")
+        return result
+    for fn in source_funcs:
+        if fn.lower() not in helper_set:
+            result.function_name = fn
+            result.confidence = 0.3
+            result.signals.append("fallback_non_helper")
+            return result
     return result
 
 

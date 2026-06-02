@@ -1,0 +1,8 @@
+[
+  {
+    "task": "Fix Hamming distance returning 0 for unequal-length strings",
+    "test": "pytest",
+    "fix_type": "minimal_boundary_condition",
+    "success": true
+  }
+]

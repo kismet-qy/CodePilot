@@ -58,11 +58,18 @@ v0.2.5 经过 6 次 attempt 完成了 staged hardening，验证了真实仓库�
 | L6 | infer lacks test_code | auto-collect test/source from workspace | ✅ |
 | L7 | 4-way scoring tiebreak | file_stem tiebreaker (next) | ⬜ |
 
+### Attempt 6 Finding: Target Function Scoring Tie-break
+
+A6 暴露了最后一道系统性瓶颈：`infer_target_function` 对 4-way tie 按字母排序选出 `parse_args`，而不是测试中 `imported_and_called` 的 `slugify`。
+
+v0.2.5 final tiebreak hardening:
+- **imported_and_called_in_test** (weight 7): 函数既被 import 又被调用 → 最高优先级
+- **called_in_test** (weight 5): 函数被调用但未单独 import
+- **CLI helper penalty** (-4): `parse_args`, `main`, `cli`, `slugify_params` 等 CLI 包装函数降权
+- **public_api_name_match**: 文件名 stem 与函数名匹配时打破平局
+- **tiebreak 顺序**: imported_and_called → called → explicit_in_task → file_stem_match → non_helper → source_order
+
 ### v0.2.5 在此停止
-
-不再追 attempt 7。CodePilot 成功验证了 real-world smoke 的工程价值——16 个文件（排除 venv）在陌生仓库上的 7 层系统性瓶颈，不是通过本地 toy examples 能发现的。
-
----
 
 ## Interpretation
 
@@ -71,5 +78,28 @@ v0.2.5 经过 6 次 attempt 完成了 staged hardening，验证了真实仓库�
 - 结果是 **end-to-end failed**，但 **diagnostic value high**
 - 剩余边界：target function scoring tiebreak + public API ranking
 - textdistance smoke：尚未执行，保持 pending
+
+## textdistance Run 1 Finding: Algorithm Skill Coverage Gap
+
+textdistance run1 中 action_bridge_fallback 已正确触发，但输入质量不足：
+- skill matched `string_normalization_fix` (confidence=0.09) — 无 algorithm skill 可用
+- target_file `.py`（无效）, target_function=None, line_candidates=0
+- 这是 skill coverage gap + localization input quality issue
+
+v0.2.5 algorithm-skill hardening:
+- 新增 `algorithm_boundary_fix` skill（triggers: hamming/levenshtein/distance/boundary/unequal length）
+- string_normalization_fix anti-match 增加 algorithm 关键词
+- infer_target_function 支持 ClassDef（class Hamming）
+- algorithm boundary 关键词加入 expression-level 检测
+
+## textdistance Run 2 Finding: Multi-file Symbol Localization
+
+algorithm_boundary_fix 匹配正确，但 50k chars 串联源码导致 inference 返回空→target_file 仍为 `.py`。
+
+## textdistance Run 3 Finding: RepoSymbolIndex Wiring Bug
+
+RepoSymbolIndex 构建 315 symbols 成功，但 `_run_react_skill` 在 symbol index 之后、fallback 之前崩溃（`NoneType.lower`）。target_file 仍为 `.py`，fallback 未触发。这是 symbol index 与执行管线的 wiring bug。
+
+修复：None guard + target_symbol 接入 fallback 条件 + target_file 有效性检查。
 
 Real-world smoke 只提升任务来源的真实性，不代表大规模泛化、多语言支持、生产级稳定性或 SWE-bench 级别评测。

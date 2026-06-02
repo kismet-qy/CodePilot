@@ -1,0 +1,49 @@
+name: algorithm_boundary_fix
+description: 修复算法/距离度量的边界条件问题，包括不等长输入、空输入、归一化、截断等
+triggers:
+  - algorithm
+  - distance
+  - metric
+  - hamming
+  - levenshtein
+  - edit distance
+  - unequal length
+  - different length
+  - longer string
+  - shorter string
+  - boundary
+  - edge case
+  - empty string
+  - normalized distance
+  - similarity
+  - mismatch
+  - sequence
+  - characters
+  - extra characters
+  - ignored characters
+tech_stack:
+  - python
+tools:
+  - read_file
+  - edit_file
+  - replace_lines
+  - glob
+  - grep
+  - bash
+workflow:
+  - locate_algorithm_implementation
+  - inspect_tests_for_boundary_conditions
+  - prefer_minimal_localized_edits
+  - inspect_handling_of_unequal_lengths_empty_inputs
+  - preserve_public_api_and_signatures
+  - run_targeted_tests
+constraints:
+  max_test_runs: 2
+  max_edit_files: 1
+  do_not_rewrite_whole_algorithm_module: true
+  do_not_change_public_api_signatures: true
+  do_not_modify_unrelated_algorithms: true
+  prefer_old_string_replace_for_small_boundary_bugs: true
+  avoid_whole_file_rewrite: true
+  allow_commands:
+    - pytest

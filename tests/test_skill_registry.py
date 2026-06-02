@@ -47,7 +47,7 @@ class TestSkillMatcher:
         results = matcher.match("Fix pytest failure in test_calculator")
         assert len(results) > 0
         top_name = results[0].skill_name
-        assert top_name in ("python_pytest_debug", "async_await_fix", "pagination_bug_fix")
+        assert top_name in ("python_pytest_debug", "async_await_fix", "pagination_bug_fix", "algorithm_boundary_fix")
 
     def test_match_json_task(self):
         skills = SkillLoader().load_all()
