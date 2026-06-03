@@ -258,19 +258,24 @@ class StrategyRunner:
             _sr = lookup_symbol(_symbol_index, target_func)
             if _sr:
                 target_file = _sr.file_path
+        if target_func:
+            _tfr_conf = getattr(target_result, "confidence", 0.0)
+            _tfr_signals = getattr(target_result, "signals", [])
+            _tfr_candidates = getattr(target_result, "candidates", [])
             self.trace.log_milestone("target_function_inferred", {
                 "task_id": self.task_id, "function_name": target_func,
-                "confidence": target_result.confidence,
-                "signals": target_result.signals,
-                "candidates": target_result.candidates[:5],
+                "confidence": _tfr_conf,
+                "signals": _tfr_signals,
+                "candidates": (_tfr_candidates or [])[:5],
             })
         else:
+            _tfr_candidates = getattr(target_result, "candidates", [])
             self.trace.log_milestone("target_function_inference_failed", {
                 "task_id": self.task_id,
                 "has_source_code": len(source_code) > 0,
                 "has_test_code": len(test_code) > 0,
                 "test_files_count": len(_test_files_found),
-                "candidates": target_result.candidates[:5],
+                "candidates": (_tfr_candidates or [])[:5],
             })
 
         edit_policy = select_edit_policy(

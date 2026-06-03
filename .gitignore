@@ -1,13 +1,43 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
 .venv/
 venv/
-.pytest_cache/
-.codepilot/
-runs/
-*.egg-info/
+env/
+.venv-smoke/
+
+# Build artifacts
+build/
 dist/
-.env
+*.egg-info/
+
+# Runtime outputs
+runs/
+logs/
+*.log
+
+# Real-world smoke cloned repos / workspaces
 third_party/
 third_party_smoke/
+
+# CodePilot internal
+.codepilot/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# References
 references/
